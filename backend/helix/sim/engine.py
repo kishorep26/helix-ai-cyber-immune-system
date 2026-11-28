@@ -93,9 +93,11 @@ class SimulationContext:
         fixed = self.fixed_minute
         return fixed is not None and fixed <= self.now_minute
 
-    def _active(self, minute: int, starts_at: int) -> bool:
+    def _active(self, minute: int, starts_at: int, ends_at: int | None = None) -> bool:
         if minute < self.onset_minute + starts_at:
             return False
+        if ends_at is not None and minute >= self.onset_minute + ends_at:
+            return False  # self-resolving effect (e.g. a transient blip)
         fixed = self.fixed_minute
         return not (fixed is not None and minute >= fixed)
 
@@ -110,7 +112,7 @@ class SimulationContext:
         for eff in self.scenario.effects:
             if eff.service != service or eff.metric != metric:
                 continue
-            if not self._active(minute, eff.starts_at):
+            if not self._active(minute, eff.starts_at, eff.ends_at):
                 continue
             if eff.kind == "step":
                 value += eff.magnitude
@@ -311,7 +313,7 @@ class SimulationContext:
                 if tpl.service != service:
                     continue
                 if is_fault:
-                    if not self._active(minute, tpl.starts_at):
+                    if not self._active(minute, tpl.starts_at, tpl.ends_at):
                         continue
                     offset = minute - (self.onset_minute + tpl.starts_at)
                 else:

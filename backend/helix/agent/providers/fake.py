@@ -33,12 +33,14 @@ _RUNBOOK_QUERY = {
     "dependency_latency": "upstream timeout third-party dependency latency",
     "bad_deploy": "error spike after release rollback",
     "traffic_spike": "traffic surge saturation scale",
+    "no_action_needed": "general incident triage",
     "unknown": "general incident triage",
 }
 
 
 class FakeConversation(Conversation):
     def __init__(self, user: str) -> None:
+        self.user = user
         svc = re.search(r"Alerting service: (\S+)", user)
         fired = re.search(r"Alert fired at: (\S+)", user)
         self.alert_service = svc.group(1) if svc else ""
@@ -48,6 +50,26 @@ class FakeConversation(Conversation):
         self.pending: dict[str, tuple[str, dict[str, Any]]] = {}
         self.results: list[tuple[str, dict[str, Any], str, bool]] = []
         self.finding: dict[str, Any] = {}
+
+    def dump(self) -> dict[str, Any]:
+        return {
+            "user": self.user,
+            "phase": self.phase,
+            "counter": self.counter,
+            "pending": self.pending,
+            "results": self.results,
+            "finding": self.finding,
+        }
+
+    @classmethod
+    def load(cls, state: dict[str, Any]) -> FakeConversation:
+        conv = cls(state["user"])
+        conv.phase = state["phase"]
+        conv.counter = state["counter"]
+        conv.pending = {k: (v[0], v[1]) for k, v in state["pending"].items()}
+        conv.results = [(r[0], r[1], r[2], r[3]) for r in state["results"]]
+        conv.finding = state["finding"]
+        return conv
 
     # -- protocol ---------------------------------------------------------------------------
     def _call(self, name: str, args: dict[str, Any]) -> ToolCall:
@@ -148,6 +170,14 @@ class FakeConversation(Conversation):
                 return False
             return datetime.fromisoformat(ts) >= self.alert_at - timedelta(minutes=minutes)
 
+        alerting = topo.get(self.alert_service)
+        if alerting is not None and alerting["health"]["status"] == "healthy":
+            return {
+                "category": "no_action_needed",
+                "service": self.alert_service,
+                "evidence": [f"{self.alert_service} is healthy again; the alert was transient"],
+                "actions": [],
+            }
         if hit := find("too many clients") or find("acquire connection"):
             flag = next(
                 (
@@ -172,7 +202,7 @@ class FakeConversation(Conversation):
                 )
             return {
                 "category": "db_connection_exhaustion",
-                "service": "orders-db",
+                "service": flag["service"] if flag else "orders-db",
                 "evidence": [hit[1]] + ([f"flag {flag['flag']} enabled recently"] if flag else []),
                 "actions": actions,
             }
@@ -271,7 +301,7 @@ class FakeConversation(Conversation):
             )
         if runbooks and runbooks[0][1]["results"]:
             f["evidence"].append(f"runbook: {runbooks[0][1]['results'][0]['title']}")
-        known = f["category"] != "unknown"
+        known = f["category"] not in ("unknown",)
         return {
             "root_cause_category": f["category"],
             "root_cause_service": f["service"],
@@ -292,3 +322,6 @@ class FakeProvider(LLMProvider):
 
     def start(self, system: str, user: str, tools: list[ToolSpec]) -> Conversation:
         return FakeConversation(user)
+
+    def resume(self, system: str, tools: list[ToolSpec], state: dict[str, Any]) -> Conversation:
+        return FakeConversation.load(state)

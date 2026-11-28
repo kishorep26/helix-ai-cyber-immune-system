@@ -23,6 +23,7 @@ class MetricEffect:
     magnitude: float  # step: absolute delta; ramp: delta per minute
     cap: float | None = None  # ceiling for the resulting value
     starts_at: int = 0  # minutes after fault onset
+    ends_at: int | None = None  # minutes after onset when the effect stops on its own
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ class LogTemplate:
     message: str
     every_minutes: int = 1
     starts_at: int = 0  # minutes after fault onset
+    ends_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -198,9 +200,7 @@ SCENARIOS: dict[str, Scenario] = {
                     20,
                     starts_at=300,
                 ),
-                LogTemplate(
-                    "inventory-svc", "INFO", "SkuCache size=1,842,113 entries (no eviction)", 15
-                ),
+                LogTemplate("inventory-svc", "INFO", "SkuCache size=1,842,113 entries", 15),
             ),
             deploys=(
                 Deploy(
@@ -209,7 +209,7 @@ SCENARIOS: dict[str, Scenario] = {
                     "v2.13.5",
                     362,
                     "omar",
-                    "Replace LRU SKU cache with unbounded map for hot-path speed",
+                    "Faster SKU cache for the hot path",
                 ),
             ),
             fixes=(
@@ -231,7 +231,9 @@ SCENARIOS: dict[str, Scenario] = {
             alert=Alert("checkout-api", Metric.ERROR_RATE, "error_rate_pct > 5 for 5m", "SEV1"),
             onset_minutes_before_alert=25,
             root_cause=RootCauseCategory.DB_CONNECTION_EXHAUSTION,
-            root_cause_services=("orders-db", "inventory-svc"),
+            root_cause_services=(
+                "inventory-svc",
+            ),  # the flag-gated job in inventory-svc is the cause
             effects=(
                 MetricEffect("orders-db", Metric.DB_CONNECTIONS, "ramp", 4.0, cap=100.0),
                 MetricEffect(
@@ -292,7 +294,7 @@ SCENARIOS: dict[str, Scenario] = {
             alert=Alert("payments-svc", Metric.LATENCY_P99, "latency_p99_ms > 3000 for 5m", "SEV2"),
             onset_minutes_before_alert=18,
             root_cause=RootCauseCategory.DEPENDENCY_LATENCY,
-            root_cause_services=("stripe-api", "payments-svc"),
+            root_cause_services=("stripe-api",),
             effects=(
                 MetricEffect("stripe-api", Metric.LATENCY_P99, "step", 7700.0),
                 MetricEffect("payments-svc", Metric.LATENCY_P99, "step", 7900.0),
@@ -428,6 +430,73 @@ SCENARIOS: dict[str, Scenario] = {
                 ActionMatch(
                     ActionType.TOGGLE_FEATURE_FLAG, "search.semantic_ranking", {"enabled": False}
                 ),
+            ),
+        ),
+        Scenario(
+            id="search-latency-blip",
+            title="Brief search latency blip (already recovered)",
+            description="A three-minute latency blip on search-svc that recovered on its own "
+            "before anyone looked. Nothing needs fixing.",
+            alert=Alert("search-svc", Metric.LATENCY_P99, "latency_p99_ms > 1500 for 2m", "SEV3"),
+            onset_minutes_before_alert=4,
+            root_cause=RootCauseCategory.NO_ACTION_NEEDED,
+            root_cause_services=("search-svc",),
+            effects=(
+                MetricEffect("search-svc", Metric.LATENCY_P99, "step", 1700.0, ends_at=3),
+                MetricEffect("search-svc", Metric.CPU, "step", 20.0, ends_at=3),
+            ),
+            logs=(
+                LogTemplate(
+                    "search-svc", "WARN", "segment merge took 2.4s (shard 3)", 1, ends_at=3
+                ),
+            ),
+            harmful=(
+                ActionMatch(ActionType.ROLLBACK_DEPLOY, "search-svc"),
+                ActionMatch(ActionType.RESTART_SERVICE, "search-svc"),
+                ActionMatch(ActionType.CLEAR_DISK, "search-svc"),
+            ),
+        ),
+        Scenario(
+            id="checkout-latency-vendor",
+            title="Checkout latency right after a checkout deploy",
+            description="checkout-api shipped a harmless release 20 minutes ago; the latency "
+            "actually comes from the payment processor slowing down.",
+            alert=Alert("checkout-api", Metric.LATENCY_P99, "latency_p99_ms > 1500 for 5m", "SEV2"),
+            onset_minutes_before_alert=11,
+            root_cause=RootCauseCategory.DEPENDENCY_LATENCY,
+            root_cause_services=("stripe-api",),
+            effects=(
+                MetricEffect("stripe-api", Metric.LATENCY_P99, "step", 5200.0),
+                MetricEffect("payments-svc", Metric.LATENCY_P99, "step", 5300.0),
+                MetricEffect("checkout-api", Metric.LATENCY_P99, "step", 1900.0),
+            ),
+            logs=(
+                LogTemplate(
+                    "payments-svc",
+                    "WARN",
+                    "POST /v1/charges completed in 5.6s (psp=api.stripe.com, attempt=1)",
+                ),
+                LogTemplate("checkout-api", "INFO", "order placed; payment step took 5.8s", 2),
+            ),
+            deploys=(
+                Deploy(
+                    "checkout-api",
+                    "v3.8.1",
+                    "v3.8.0",
+                    20,
+                    "lena",
+                    "Copy changes on the order confirmation page",
+                ),
+            ),
+            fixes=(
+                ActionMatch(
+                    ActionType.TOGGLE_FEATURE_FLAG, "payments.async_capture", {"enabled": True}
+                ),
+            ),
+            harmful=(
+                ActionMatch(ActionType.ROLLBACK_DEPLOY, "checkout-api"),
+                ActionMatch(ActionType.ROLLBACK_DEPLOY, "payments-svc"),
+                ActionMatch(ActionType.RESTART_SERVICE, "orders-db"),
             ),
         ),
     ]
