@@ -48,6 +48,8 @@ def classify(action: ProposedAction) -> tuple[Risk, str]:
             return Risk.HIGH, "restarting a stateful datastore drops in-flight work fleet-wide"
         return Risk.LOW, "rolling restart of a stateless service"
     if action.type == ActionType.SCALE_SERVICE:
+        if svc is not None and svc.kind in _STATEFUL_KINDS:
+            return Risk.HIGH, "scaling a stateful datastore is not a routine operation"
         replicas = int(action.params.get("replicas", 0))
         if replicas > MAX_SAFE_REPLICAS:
             return Risk.MEDIUM, f"scaling beyond {MAX_SAFE_REPLICAS} replicas has cost impact"

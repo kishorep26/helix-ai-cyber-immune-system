@@ -11,6 +11,7 @@ Run: `python -m helix.mcp_server` (stdio transport). Needs DATABASE_URL and REDI
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -25,6 +26,7 @@ from helix.config import Settings, get_settings
 from helix.db import Database
 from helix.domain import Diagnosis
 from helix.models import AgentRun, Incident, RunStep
+from helix.observability import configure_logging, configure_tracing
 from helix.services import (
     NotFound,
     append_step,
@@ -269,6 +271,9 @@ def build_server(sessionmaker: async_sessionmaker[AsyncSession], settings: Setti
 
 def main() -> None:
     settings = get_settings()
+    # stdout carries the MCP protocol, so logs must go to stderr.
+    configure_logging(settings, stream=sys.stderr)
+    configure_tracing(settings, "mcp")
     db = Database(settings.database_url)
     build_server(db.sessionmaker, settings).run("stdio")
 

@@ -42,6 +42,7 @@ def act(t: ActionType, target: str, **params: object) -> ProposedAction:
             False,
         ),
         (act(ActionType.CLEAR_DISK, "search-svc"), Risk.LOW, True),
+        (act(ActionType.SCALE_SERVICE, "orders-db", replicas=2), Risk.HIGH, False),
     ],
 )
 def test_policy_risk_and_auto_execution(action: ProposedAction, risk: Risk, auto: bool) -> None:
