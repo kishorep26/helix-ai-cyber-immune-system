@@ -4,7 +4,6 @@
   --color-helix: #00f2ea;
   --font-mono: var(--font-jetbrains), ui-monospace, monospace;
   --font-display: var(--font-rajdhani), ui-sans-serif, sans-serif;
-  --animate-ping-slow: ping 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
 :root {

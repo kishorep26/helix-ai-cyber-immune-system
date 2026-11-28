@@ -1,6 +1,7 @@
 "use client";
 
 import { Activity, Network, Siren } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
@@ -37,7 +38,12 @@ export function Dashboard() {
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [fleet, setFleet] = useState<Fleet | null>(null);
   const [incidents, setIncidents] = useState<IncidentSummary[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const params = useSearchParams();
+  const [selectedId, setSelected] = useState<string | null>(() => params.get("incident"));
+  const setSelectedId = useCallback((id: string) => {
+    setSelected(id);
+    window.history.replaceState(null, "", `?incident=${id}`); // shareable deep link
+  }, []);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);

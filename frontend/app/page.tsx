@@ -1,5 +1,11 @@
+import { Suspense } from "react";
+
 import { Dashboard } from "@/components/Dashboard";
 
 export default function Home() {
-  return <Dashboard />;
+  return (
+    <Suspense>
+      <Dashboard />
+    </Suspense>
+  );
 }
