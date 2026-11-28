@@ -277,8 +277,10 @@ class AgentSession:
             try:
                 turn, latency_ms = await self._call_llm()
             except (TransientLLMError, FatalLLMError) as exc:
+                # Full provider text (it can include account/org ids) stays in server logs only;
+                # the run record is visible to public visitors, so store a sanitized message.
                 log.error("agent_llm_failed", error=str(exc)[:300])
-                return await self._stop("failed", str(exc))
+                return await self._stop("failed", public_llm_error(exc))
 
             c.input_tokens += turn.usage.input_tokens
             c.output_tokens += turn.usage.output_tokens
@@ -404,3 +406,16 @@ async def run_agent(
 def summarize_steps(steps: list[tuple[str, str | None, dict[str, Any]]]) -> str:
     """Human-readable trace (used by the eval report)."""
     return "\n".join(f"{k}:{n or ''} {json.dumps(p)[:160]}" for k, n, p in steps)
+
+
+def public_llm_error(exc: Exception) -> str:
+    """A visitor-safe description of an LLM provider failure (no raw provider text)."""
+    text = str(exc).lower()
+    if "429" in text or "rate limit" in text or "rate_limit" in text:
+        if "per day" in text or "tpd" in text or "rpd" in text:
+            return (
+                "The demo's free LLM quota for today is used up. "
+                "Please try again after the provider's daily reset."
+            )
+        return "The LLM provider is rate-limiting requests right now. Please try again shortly."
+    return f"The LLM provider returned an error ({type(exc).__name__})."

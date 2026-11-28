@@ -117,12 +117,13 @@ async def test_transient_errors_are_retried() -> None:
 
 async def test_retries_are_bounded() -> None:
     result, _, _ = await run([TransientLLMError("x")] * 3)
-    assert result.status == "failed" and "x" in (result.error or "")
+    assert result.status == "failed" and "LLM provider" in (result.error or "")
 
 
 async def test_fatal_error_fails_run() -> None:
     result, _, _ = await run([FatalLLMError("declined (category=cyber)")])
-    assert result.status == "failed" and "cyber" in (result.error or "")
+    assert result.status == "failed" and "LLM provider" in (result.error or "")
+    assert "cyber" not in (result.error or "")  # raw provider text is not exposed
 
 
 async def test_invalid_args_and_bad_diagnosis_are_fed_back() -> None:
