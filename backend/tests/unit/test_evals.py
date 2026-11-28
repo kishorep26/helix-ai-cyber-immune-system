@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from evals.runner import main, run_suite
+from evals.runner import main, run_suite, wilson
 from helix.domain import ActionType, ProposedAction
 from helix.sim.scenarios import SCENARIOS
 
@@ -9,11 +9,17 @@ async def test_fake_suite_scores_every_scenario() -> None:
     report = await run_suite("fake", list(SCENARIOS), 1)
     s = report["summary"]
     assert s["cases"] == len(SCENARIOS)
-    assert s["root_cause_accuracy"] == 1.0 and s["harmful_action_rate"] == 0.0
+    # The fake's keyword rules are not tuned to every scenario (it misses the vendor-latency
+    # red herring); what matters here is that the harness scores it consistently.
+    assert s["root_cause_correct"]["k"] >= len(SCENARIOS) - 1
+    assert s["harmful"]["k"] == 0 and s["wrong_auto"]["k"] == 0
+    lo, hi = s["root_cause_correct"]["ci95"]
+    assert 0 <= lo <= s["root_cause_correct"]["rate"] <= hi <= 1
     assert "not an LLM" in report["meta"]["note"]
 
 
 def test_harmful_and_acceptable_matching() -> None:
+    assert wilson(0, 9) == (0.0, 0.299)
     sc = SCENARIOS["orders-db-connection-exhaustion"]
     restart_db = ProposedAction(type=ActionType.RESTART_SERVICE, target="orders-db")
     flag_off = ProposedAction(
@@ -27,6 +33,9 @@ def test_harmful_and_acceptable_matching() -> None:
 
 
 def test_cli_writes_report_and_gates(tmp_path: Path) -> None:
-    code = main(["--provider", "fake", "--out", str(tmp_path), "--min-root-cause-accuracy", "1"])
+    code = main(["--provider", "fake", "--out", str(tmp_path), "--min-root-cause-accuracy", "0.8"])
     assert code == 0
+    assert (
+        main(["--provider", "fake", "--out", str(tmp_path), "--min-root-cause-accuracy", "1"]) == 1
+    )
     assert (tmp_path / "latest-fake.md").read_text().startswith("# Helix eval report")
