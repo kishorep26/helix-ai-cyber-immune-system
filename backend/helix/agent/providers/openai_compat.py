@@ -20,8 +20,10 @@ from helix.agent.providers.base import (
 )
 from helix.agent.tools import ToolSpec
 
+MAX_OUTPUT_TOKENS = 8192
 _TRANSIENT = (
     openai.RateLimitError,
+    openai.ConflictError,  # 409
     openai.InternalServerError,
     openai.APITimeoutError,
     openai.APIConnectionError,
@@ -30,7 +32,11 @@ _TRANSIENT = (
 
 class OpenAICompatConversation(Conversation):
     def __init__(
-        self, client: openai.AsyncOpenAI, model: str, system: str, user: str, tools: list[ToolSpec]
+        self,
+        client: openai.AsyncOpenAI,
+        model: str,
+        tools: list[ToolSpec],
+        messages: list[dict[str, Any]],
     ) -> None:
         self.client = client
         self.model = model
@@ -45,10 +51,10 @@ class OpenAICompatConversation(Conversation):
             }
             for t in tools
         ]
-        self.messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]
+        self.messages = messages
+
+    def dump(self) -> dict[str, Any]:
+        return {"messages": self.messages}
 
     async def next_turn(self) -> LLMTurn:
         try:
@@ -57,7 +63,7 @@ class OpenAICompatConversation(Conversation):
                 messages=cast(Any, self.messages),
                 tools=cast(Any, self.tools),
                 tool_choice="auto",
-                max_completion_tokens=8192,
+                max_completion_tokens=MAX_OUTPUT_TOKENS,
             )
         except _TRANSIENT as exc:
             raise TransientLLMError(f"{type(exc).__name__}: {exc}", retry_after_from(exc)) from exc
@@ -68,7 +74,7 @@ class OpenAICompatConversation(Conversation):
                 raise TransientLLMError(f"BadRequestError: {exc}") from exc
             raise FatalLLMError(f"BadRequestError: {exc}") from exc
         except openai.APIStatusError as exc:
-            if exc.status_code >= 500:
+            if exc.status_code >= 500 or exc.status_code == 408:
                 raise TransientLLMError(f"{type(exc).__name__}: {exc}") from exc
             raise FatalLLMError(f"{type(exc).__name__}: {exc}") from exc
 
@@ -109,6 +115,7 @@ class OpenAICompatConversation(Conversation):
             usage=Usage(
                 usage.prompt_tokens if usage else 0, usage.completion_tokens if usage else 0
             ),
+            served_by=response.model,
         )
 
     def add_tool_results(self, results: list[ToolResult]) -> None:
@@ -123,12 +130,25 @@ class OpenAICompatProvider(LLMProvider):
     name = "openai_compat"
 
     def __init__(
-        self, api_key: str, base_url: str, model: str, client: openai.AsyncOpenAI | None = None
+        self,
+        api_key: str,
+        base_url: str,
+        model: str,
+        client: openai.AsyncOpenAI | None = None,
+        timeout_s: float = 180.0,
     ) -> None:
         self.model = model
+        self.max_output_tokens = MAX_OUTPUT_TOKENS
         self.client = client or openai.AsyncOpenAI(
-            api_key=api_key, base_url=base_url, max_retries=0, timeout=120.0
+            api_key=api_key, base_url=base_url, max_retries=0, timeout=timeout_s
         )
 
     def start(self, system: str, user: str, tools: list[ToolSpec]) -> Conversation:
-        return OpenAICompatConversation(self.client, self.model, system, user, tools)
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        return OpenAICompatConversation(self.client, self.model, tools, messages)
+
+    def resume(self, system: str, tools: list[ToolSpec], state: dict[str, Any]) -> Conversation:
+        return OpenAICompatConversation(self.client, self.model, tools, list(state["messages"]))

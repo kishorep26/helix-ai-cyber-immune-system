@@ -12,7 +12,10 @@ def build_provider(settings: Settings, override: str | None = None) -> LLMProvid
         from helix.agent.providers.anthropic_provider import AnthropicProvider
 
         return AnthropicProvider(
-            settings.anthropic_api_key, settings.anthropic_model, settings.anthropic_effort
+            settings.anthropic_api_key,
+            settings.anthropic_model,
+            settings.anthropic_effort,
+            timeout_s=settings.llm_timeout_s,
         )
     if name == ProviderName.OPENAI_COMPAT:
         from helix.agent.providers.openai_compat import OpenAICompatProvider
@@ -21,7 +24,10 @@ def build_provider(settings: Settings, override: str | None = None) -> LLMProvid
         if not key:
             raise ValueError("OPENAI_COMPAT_API_KEY or GROQ_API_KEY is required")
         return OpenAICompatProvider(
-            key, settings.openai_compat_base_url, settings.openai_compat_model
+            key,
+            settings.openai_compat_base_url,
+            settings.openai_compat_model,
+            timeout_s=settings.llm_timeout_s,
         )
     from helix.agent.providers.fake import FakeProvider
 

@@ -16,11 +16,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from helix.domain import Diagnosis
+from helix.observability import get_logger
 from helix.sim.engine import SimulationContext
 from helix.sim.fleet import SERVICES, Metric
 from helix.sim.retrieval import default_index
 
 SUBMIT_DIAGNOSIS = "submit_diagnosis"
+log = get_logger("helix.tools")
 ServiceName = str
 
 
@@ -228,4 +230,7 @@ def execute_tool(ctx: SimulationContext, name: str, raw_args: dict[str, Any]) ->
         data = spec.handler(ctx, args)
     except ValueError as exc:
         return ToolOutcome(f"error: {exc}", True)
+    except Exception as exc:  # a tool bug must not kill the run; report it to the model
+        log.exception("tool_failed", tool=name)
+        return ToolOutcome(f"error: internal error in {name}: {type(exc).__name__}", True)
     return ToolOutcome(json.dumps(data, default=str), False, data)
