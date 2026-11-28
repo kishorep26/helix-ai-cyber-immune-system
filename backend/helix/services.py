@@ -498,7 +498,8 @@ async def fleet_state(session: AsyncSession) -> dict[str, Any]:
     rank = {"healthy": 0, "degraded": 1, "critical": 2}
     services = []
     for svc in SERVICES.values():
-        status, breaches, replicas = "healthy", [], svc.replicas
+        status, replicas = "healthy", svc.replicas
+        breaches: list[str] = []
         for ctx in contexts:
             h = ctx.health(svc.name)
             replicas = max(replicas, ctx.replicas(svc.name))

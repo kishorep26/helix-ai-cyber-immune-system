@@ -138,10 +138,18 @@ class AnthropicConversation(Conversation):
 class AnthropicProvider(LLMProvider):
     name = "anthropic"
 
-    def __init__(self, api_key: str | None, model: str, effort: str = "medium") -> None:
+    def __init__(
+        self,
+        api_key: str | None,
+        model: str,
+        effort: str = "medium",
+        client: anthropic.AsyncAnthropic | None = None,
+    ) -> None:
         self.model = model
         self.effort = effort
-        self.client = anthropic.AsyncAnthropic(api_key=api_key, max_retries=0, timeout=120.0)
+        self.client = client or anthropic.AsyncAnthropic(
+            api_key=api_key, max_retries=0, timeout=120.0
+        )
 
     def start(self, system: str, user: str, tools: list[ToolSpec]) -> Conversation:
         return AnthropicConversation(self.client, self.model, self.effort, system, user, tools)

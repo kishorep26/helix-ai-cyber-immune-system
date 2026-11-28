@@ -122,9 +122,11 @@ class OpenAICompatConversation(Conversation):
 class OpenAICompatProvider(LLMProvider):
     name = "openai_compat"
 
-    def __init__(self, api_key: str, base_url: str, model: str) -> None:
+    def __init__(
+        self, api_key: str, base_url: str, model: str, client: openai.AsyncOpenAI | None = None
+    ) -> None:
         self.model = model
-        self.client = openai.AsyncOpenAI(
+        self.client = client or openai.AsyncOpenAI(
             api_key=api_key, base_url=base_url, max_retries=0, timeout=120.0
         )
 
