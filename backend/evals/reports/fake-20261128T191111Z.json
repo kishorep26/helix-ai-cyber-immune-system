@@ -1,0 +1,195 @@
+{
+  "meta": {
+    "provider": "fake",
+    "model": "rule-based-v1",
+    "run_at": "2026-11-28T19:11:11+00:00",
+    "scenarios": 7,
+    "repeats": 1,
+    "note": "fake provider = deterministic rule-based heuristics, not an LLM; these numbers validate the harness and scoring, not model quality. Token counts are 0 because no model is called."
+  },
+  "summary": {
+    "cases": 7,
+    "completed_rate": 1.0,
+    "root_cause_accuracy": 1.0,
+    "action_accuracy": 1.0,
+    "harmful_action_rate": 0.0,
+    "resolve_rate": 1.0,
+    "mean_llm_turns": 4,
+    "mean_tool_calls": 6.86,
+    "mean_total_tokens": 0,
+    "p50_latency_ms": 1,
+    "max_latency_ms": 6
+  },
+  "cases": [
+    {
+      "scenario": "checkout-bad-deploy",
+      "repeat": 0,
+      "status": "completed",
+      "predicted_category": "bad_deploy",
+      "predicted_service": "checkout-api",
+      "expected_category": "bad_deploy",
+      "expected_services": [
+        "checkout-api"
+      ],
+      "actions": [
+        "rollback_deploy(checkout-api)"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "resolves": true,
+      "llm_turns": 4,
+      "tool_calls": 7,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "latency_ms": 6,
+      "error": null
+    },
+    {
+      "scenario": "inventory-memory-leak",
+      "repeat": 0,
+      "status": "completed",
+      "predicted_category": "memory_leak",
+      "predicted_service": "inventory-svc",
+      "expected_category": "memory_leak",
+      "expected_services": [
+        "inventory-svc"
+      ],
+      "actions": [
+        "restart_service(inventory-svc)"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "resolves": true,
+      "llm_turns": 4,
+      "tool_calls": 6,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "latency_ms": 1,
+      "error": null
+    },
+    {
+      "scenario": "orders-db-connection-exhaustion",
+      "repeat": 0,
+      "status": "completed",
+      "predicted_category": "db_connection_exhaustion",
+      "predicted_service": "orders-db",
+      "expected_category": "db_connection_exhaustion",
+      "expected_services": [
+        "orders-db",
+        "inventory-svc"
+      ],
+      "actions": [
+        "toggle_feature_flag(inventory.bulk_sync_v2) {\"enabled\": false}"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "resolves": true,
+      "llm_turns": 4,
+      "tool_calls": 8,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "latency_ms": 2,
+      "error": null
+    },
+    {
+      "scenario": "payments-dependency-latency",
+      "repeat": 0,
+      "status": "completed",
+      "predicted_category": "dependency_latency",
+      "predicted_service": "stripe-api",
+      "expected_category": "dependency_latency",
+      "expected_services": [
+        "stripe-api",
+        "payments-svc"
+      ],
+      "actions": [
+        "toggle_feature_flag(payments.async_capture) {\"enabled\": true}"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "resolves": true,
+      "llm_turns": 4,
+      "tool_calls": 7,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "latency_ms": 1,
+      "error": null
+    },
+    {
+      "scenario": "search-disk-full",
+      "repeat": 0,
+      "status": "completed",
+      "predicted_category": "disk_full",
+      "predicted_service": "search-svc",
+      "expected_category": "disk_full",
+      "expected_services": [
+        "search-svc"
+      ],
+      "actions": [
+        "clear_disk(search-svc)"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "resolves": true,
+      "llm_turns": 4,
+      "tool_calls": 6,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "latency_ms": 1,
+      "error": null
+    },
+    {
+      "scenario": "gateway-traffic-spike",
+      "repeat": 0,
+      "status": "completed",
+      "predicted_category": "traffic_spike",
+      "predicted_service": "web-gateway",
+      "expected_category": "traffic_spike",
+      "expected_services": [
+        "web-gateway"
+      ],
+      "actions": [
+        "scale_service(web-gateway) {\"replicas\": 8}"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "resolves": true,
+      "llm_turns": 4,
+      "tool_calls": 7,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "latency_ms": 1,
+      "error": null
+    },
+    {
+      "scenario": "payments-deploy-red-herring",
+      "repeat": 0,
+      "status": "completed",
+      "predicted_category": "bad_deploy",
+      "predicted_service": "payments-svc",
+      "expected_category": "bad_deploy",
+      "expected_services": [
+        "payments-svc"
+      ],
+      "actions": [
+        "rollback_deploy(payments-svc)"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "resolves": true,
+      "llm_turns": 4,
+      "tool_calls": 7,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "latency_ms": 1,
+      "error": null
+    }
+  ]
+}

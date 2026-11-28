@@ -1,0 +1,15 @@
+# Keep local environments, caches and dev-only files out of the deployment bundles.
+**/.venv
+**/node_modules
+**/.next
+**/__pycache__
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+backend/tests
+backend/evals/reports
+docs
+.github
+.env
+.env.*
+!.env.example
