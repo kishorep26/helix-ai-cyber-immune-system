@@ -5,7 +5,14 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
-import type { Fleet, IncidentDetail as Detail, IncidentSummary, Scenario } from "@/lib/types";
+import type {
+  AppConfig,
+  Fleet,
+  IncidentDetail as Detail,
+  IncidentSummary,
+  Scenario,
+} from "@/lib/types";
+import { useTickDriver } from "@/lib/useTickDriver";
 
 import { FaultInjector } from "./FaultInjector";
 import { FleetTopology } from "./FleetTopology";
@@ -46,14 +53,18 @@ export function Dashboard() {
   }, []);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [config, setConfig] = useState<AppConfig | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
   useEffect(() => {
+    api.config().then(setConfig).catch(() => undefined);
     api.scenarios().then(setScenarios).catch(() => undefined);
     // Incident changes arrive over SSE; a slow poll covers dropped connections.
-    const events = new EventSource(api.eventsUrl());
+    const events = new EventSource(api.eventsUrl(), { withCredentials: true });
     events.addEventListener("incident", refresh);
+    events.addEventListener("resync", refresh);
     const timer = setInterval(refresh, 15_000);
     return () => {
       events.close();
@@ -91,11 +102,23 @@ export function Dashboard() {
   }, [selectedId, tick]);
 
   const shown = detail && detail.id === selectedId ? detail : null;
+  const busy = incidents.some(
+    (i) =>
+      i.status === "investigating" ||
+      i.latest_run_status === "queued" ||
+      i.latest_run_status === "running",
+  );
+  useTickDriver(config?.mode === "serverless" && busy, refresh);
 
   async function inject(scenarioId: string) {
-    const created = await api.injectFault(scenarioId);
-    setSelectedId(created.id);
-    refresh();
+    try {
+      const created = await api.injectFault(scenarioId);
+      setNotice(null);
+      setSelectedId(created.id);
+      refresh();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "could not inject the fault");
+    }
   }
 
   const unhealthy = fleet?.services.filter((s) => s.status !== "healthy").length ?? 0;
@@ -117,6 +140,17 @@ export function Dashboard() {
         </div>
       </header>
 
+      {config?.public && (
+        <p className="mx-auto mt-3 max-w-[1500px] px-4 font-mono text-[11px] text-zinc-500">
+          Public demo · incidents you create are private to this browser · {config.provider} agent
+          {config.limits ? ` · up to ${config.limits.incidents_per_hour} incidents/hour` : ""}
+        </p>
+      )}
+      {notice && (
+        <p className="mx-auto mt-3 max-w-[1500px] px-4 text-xs text-amber-300" role="status">
+          {notice}
+        </p>
+      )}
       {error && (
         <p className="mx-auto mt-3 max-w-[1500px] px-4 text-xs text-rose-300">
           {error}. Start the backend (see README) or set NEXT_PUBLIC_API_URL.

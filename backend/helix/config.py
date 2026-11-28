@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     # UI while a run is active, plus a cron backstop). Live updates then poll Postgres instead of
     # LISTEN/NOTIFY, which pooled serverless connections don't support.
     execution_mode: Literal["worker", "serverless"] = "worker"
-    slice_budget_s: float = Field(default=60.0, ge=5.0)  # max work per /api/tick invocation
+    slice_budget_s: float = Field(default=60.0, ge=0.0)  # work per /api/tick; 0 = one turn
     stream_max_s: float = Field(default=0.0, ge=0.0)  # 0 = unlimited; >0 closes SSE (serverless)
     cron_secret: str | None = None
 

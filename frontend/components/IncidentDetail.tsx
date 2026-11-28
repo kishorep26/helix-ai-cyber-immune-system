@@ -19,7 +19,7 @@ export function IncidentDetail({
   onReinvestigate: () => Promise<void>;
 }) {
   const run = incident.runs.at(-1) ?? null;
-  const { steps, status, connected } = useRunStream(run?.id ?? null);
+  const { steps, status, connected, ended } = useRunStream(run?.id ?? null);
   const diagnosis = run?.diagnosis;
   const busy = run && (run.status === "queued" || run.status === "running");
 
@@ -95,7 +95,7 @@ export function IncidentDetail({
         <h3 className="mb-2 flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-zinc-500">
           Investigation trace
           <span className={connected ? "h-1.5 w-1.5 rounded-full bg-emerald-400" : "h-1.5 w-1.5 rounded-full bg-zinc-600"} />
-          <span className="normal-case tracking-normal">{connected ? "live" : "offline"}</span>
+          <span className="normal-case tracking-normal">{ended ? "complete" : connected ? "live" : "reconnecting"}</span>
         </h3>
         <Timeline steps={steps} />
       </section>

@@ -69,6 +69,7 @@ export interface Run {
 export type ActionStatus =
   | "pending_approval"
   | "queued"
+  | "executing"
   | "executed"
   | "rejected"
   | "blocked"
@@ -131,4 +132,17 @@ export interface ServiceState {
 export interface Fleet {
   services: ServiceState[];
   open_incidents: number;
+}
+
+export interface AppConfig {
+  mode: "worker" | "serverless";
+  public: boolean;
+  provider: string;
+  limits: { incidents_per_hour: number; runs_per_incident: number; open_incidents: number } | null;
+}
+
+export interface TickResult {
+  mode?: string;
+  processed: string[];
+  more: boolean;
 }

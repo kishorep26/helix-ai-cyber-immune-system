@@ -65,6 +65,25 @@ async def list_scenarios() -> list[ScenarioOut]:
     return [_scenario_out(s) for s in SCENARIOS.values()]
 
 
+@router.get("/config")
+async def get_config(settings: SettingsDep) -> dict[str, object]:
+    """What the UI needs to know about this deployment (no secrets)."""
+    return {
+        "mode": settings.execution_mode,
+        "public": settings.public_mode,
+        "provider": settings.resolved_provider().value,
+        "limits": (
+            {
+                "incidents_per_hour": settings.limit_incidents_per_visitor_per_hour,
+                "runs_per_incident": settings.limit_runs_per_incident,
+                "open_incidents": settings.limit_open_incidents_per_visitor,
+            }
+            if settings.public_mode
+            else None
+        ),
+    }
+
+
 @router.get("/fleet", response_model=FleetOut)
 async def get_fleet(session: SessionDep, visitor: VisitorDep) -> FleetOut:
     return FleetOut.model_validate(await fleet_state(session, visitor))

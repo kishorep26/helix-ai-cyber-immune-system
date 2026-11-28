@@ -79,6 +79,8 @@ async def test_forged_cookie_gets_a_fresh_identity(app: FastAPI) -> None:
 
 async def test_quotas_and_provider_lock(app: FastAPI) -> None:
     async with client(app) as c:
+        config = (await c.get("/api/config")).json()
+        assert config["public"] is True and config["mode"] == "serverless"
         locked = await c.post(
             "/api/incidents", json={"scenario_id": "search-disk-full", "provider": "anthropic"}
         )

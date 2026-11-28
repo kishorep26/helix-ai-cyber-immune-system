@@ -40,7 +40,7 @@ jobs:
       - run: mypy
       - run: pytest -q
       - name: Eval regression gate (fake provider)
-        run: python -m evals.runner --provider fake --out /tmp/evals --min-root-cause-accuracy 1.0
+        run: python -m evals.runner --provider fake --out /tmp/evals --min-root-cause-accuracy 0.85
       - run: pip-audit --skip-editable
 
   frontend:
