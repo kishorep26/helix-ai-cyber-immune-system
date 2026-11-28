@@ -27,6 +27,12 @@ class CreateIncidentIn(BaseModel):
     )
 
 
+class StartRunIn(BaseModel):
+    provider: str | None = Field(
+        default=None, description="Override the LLM provider (disabled in public mode)"
+    )
+
+
 class DecisionIn(BaseModel):
     decided_by: str = Field(default="operator", min_length=1, max_length=64)
 

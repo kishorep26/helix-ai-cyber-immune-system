@@ -30,7 +30,8 @@ async def app(db: Database, settings: Settings) -> AsyncIterator[FastAPI]:
 @pytest.fixture
 async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+    headers = {"x-helix-client": "test"}
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers) as c:
         yield c
 
 
@@ -100,9 +101,9 @@ async def test_rejecting_leaves_incident_unresolved(
     detail = (await client.get(f"/api/incidents/{incident_id}")).json()
     assert detail["status"] == "unresolved"
     # A new investigation can be started on an unresolved incident.
-    run = await client.post(f"/api/incidents/{incident_id}/runs")
+    run = await client.post(f"/api/incidents/{incident_id}/runs", json={})
     assert run.status_code == 201
-    conflict = await client.post(f"/api/incidents/{incident_id}/runs")
+    conflict = await client.post(f"/api/incidents/{incident_id}/runs", json={})
     assert conflict.status_code == 409
 
 
@@ -132,7 +133,7 @@ async def test_validation_and_404s(client: httpx.AsyncClient) -> None:
     assert (await client.get("/api/incidents/missing")).status_code == 404
     assert (await client.get("/api/runs/missing")).status_code == 404
     assert (await client.post("/api/actions/missing/approve", json={})).status_code == 404
-    assert len((await client.get("/api/scenarios")).json()) == 7
+    assert len((await client.get("/api/scenarios")).json()) == 9
     assert (await client.get("/readyz")).json()["status"] == "ready"
 
 

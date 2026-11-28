@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from opentelemetry import propagate, trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from sqlalchemy import text
@@ -20,6 +21,7 @@ from helix.events import EventBroker, asyncpg_dsn
 from helix.observability import configure_logging, configure_tracing, get_logger
 
 log = get_logger("helix.api")
+CLIENT_HEADER = "x-helix-client"
 tracer = trace.get_tracer("helix.api")
 
 
@@ -28,18 +30,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging(settings)
     configure_tracing(settings, "api")
 
+    db = Database.from_settings(settings)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.settings = settings
-        app.state.db = Database(settings.database_url)
-        app.state.broker = EventBroker(asyncpg_dsn(settings.database_url))
-        await app.state.broker.start()
-        log.info("api_started", provider=settings.resolved_provider().value)
+        broker: EventBroker | None = None
+        if settings.execution_mode == "worker":
+            broker = EventBroker(asyncpg_dsn(settings.database_url))
+            await broker.start()
+        app.state.broker = broker
+        log.info(
+            "api_started",
+            provider=settings.resolved_provider().value,
+            mode=settings.execution_mode,
+            public=settings.public_mode,
+        )
         try:
             yield
         finally:
-            await app.state.broker.stop()
-            await app.state.db.dispose()
+            if broker is not None:
+                await broker.stop()
+            await db.dispose()
 
     app = FastAPI(
         title="Helix",
@@ -47,12 +58,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="Autonomous on-call agent for software systems",
         lifespan=lifespan,
     )
+    # Set eagerly (not in lifespan) so serverless runtimes that skip lifespan still work.
+    app.state.settings = settings
+    app.state.db = db
+    app.state.broker = None
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
         allow_methods=["GET", "POST"],
-        allow_headers=["*"],
+        allow_headers=["content-type", CLIENT_HEADER, "last-event-id"],
+        allow_credentials=True,
     )
+
+    @app.middleware("http")
+    async def require_client_header(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        """CSRF defence: state-changing API calls must carry a custom header. Browsers only
+        send custom headers cross-origin after a CORS preflight that our allow-list controls,
+        so a malicious page cannot make a visitor's browser inject faults or approve actions."""
+        if (
+            request.method not in ("GET", "HEAD", "OPTIONS")
+            and request.url.path.startswith("/api/")
+            and request.headers.get(CLIENT_HEADER) is None
+        ):
+            return JSONResponse({"detail": f"missing {CLIENT_HEADER} header"}, status_code=403)
+        return await call_next(request)
 
     @app.middleware("http")
     async def trace_and_log(
@@ -90,11 +121,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/api/readyz")
     @app.get("/readyz")
     async def readyz(request: Request) -> dict[str, str]:
-        async with request.app.state.db.engine.connect() as conn:
+        async with db.engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
-        return {"status": "ready", "provider": settings.resolved_provider().value}
+        return {
+            "status": "ready",
+            "provider": settings.resolved_provider().value,
+            "mode": settings.execution_mode,
+            "public": str(settings.public_mode).lower(),
+        }
 
     app.include_router(incidents.router)
     app.include_router(stream.router)
@@ -102,4 +139,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def run() -> None:
-    uvicorn.run("helix.api.main:create_app", factory=True, host="0.0.0.0", port=8000)
+    settings = get_settings()
+    uvicorn.run("helix.api.main:create_app", factory=True, host=settings.api_host, port=8000)
