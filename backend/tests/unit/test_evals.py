@@ -39,3 +39,19 @@ def test_cli_writes_report_and_gates(tmp_path: Path) -> None:
         main(["--provider", "fake", "--out", str(tmp_path), "--min-root-cause-accuracy", "1"]) == 1
     )
     assert (tmp_path / "latest-fake.md").read_text().startswith("# Helix eval report")
+
+
+def test_rescore_reproduces_scores_from_recorded_outputs(tmp_path: Path) -> None:
+    import asyncio
+    import json
+
+    from evals.runner import parse_action, rescore
+
+    assert parse_action('scale_service(web-gateway) {"replicas": 8}').params == {"replicas": 8}
+    report = asyncio.run(run_suite("fake", ["checkout-bad-deploy", "search-latency-blip"], 1))
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(report))
+    again = rescore(path)
+    keys = ("root_cause_correct", "action_correct", "harmful", "wrong_auto", "resolves")
+    for before, after in zip(report["cases"], again["cases"], strict=True):
+        assert {k: before[k] for k in keys} == {k: after[k] for k in keys}

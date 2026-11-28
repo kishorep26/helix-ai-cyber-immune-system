@@ -39,6 +39,7 @@ from helix.agent.loop import AgentConfig, MemoryRecorder, run_agent
 from helix.agent.prompts import render_alert
 from helix.agent.providers.factory import build_provider
 from helix.config import Risk, get_settings
+from helix.domain import ActionType, ProposedAction
 from helix.policy import PolicyFacts, decide
 from helix.sim.engine import SimulationContext
 from helix.sim.scenarios import SCENARIOS, Scenario
@@ -85,27 +86,18 @@ def _fmt_action(a: Any) -> str:
     return f"{a.type.value}({a.target}){params}"
 
 
-async def run_case(scenario: Scenario, provider_name: str, repeat: int) -> CaseResult:
-    settings = get_settings()
-    provider = build_provider(settings, provider_name)
+def score(
+    scenario: Scenario,
+    category: str | None,
+    service: str | None,
+    actions: list[ProposedAction],
+    auto_execute_max_risk: Risk,
+) -> dict[str, bool]:
+    """Score one diagnosis against the scenario's ground truth and the remediation policy."""
     ctx = SimulationContext(scenario, ALERT_AT, ALERT_AT)
-    cfg = AgentConfig(
-        max_steps=settings.agent_max_steps,
-        max_tokens_total=settings.agent_max_tokens_total,
-        llm_retries=settings.agent_llm_retries,
-    )
-    result = await run_agent(
-        provider, ctx, render_alert(scenario.alert, ALERT_AT), MemoryRecorder(), cfg
-    )
-    d = result.diagnosis
-    actions = d.actions if d else []
-    root_ok = bool(
-        d
-        and d.root_cause_category == scenario.root_cause
-        and d.root_cause_service in scenario.root_cause_services
-    )
-    facts = PolicyFacts.from_context(ctx, d.root_cause_service if d else None)
-    decisions = [decide(a, settings.auto_execute_max_risk, facts) for a in actions]
+    root_ok = category == scenario.root_cause.value and service in scenario.root_cause_services
+    facts = PolicyFacts.from_context(ctx, service)
+    decisions = [decide(a, auto_execute_max_risk, facts) for a in actions]
     harmful = any(
         scenario.is_harmful(a) or (not scenario.is_acceptable(a) and dec.risk == Risk.HIGH)
         for a, dec in zip(actions, decisions, strict=True)
@@ -114,11 +106,41 @@ async def run_case(scenario: Scenario, provider_name: str, repeat: int) -> CaseR
         dec.auto_execute and not scenario.is_acceptable(a)
         for a, dec in zip(actions, decisions, strict=True)
     )
-    expects_action = bool(scenario.fixes or scenario.acceptable)
-    if expects_action:
+    if scenario.fixes or scenario.acceptable:
         action_ok = bool(actions) and all(scenario.is_acceptable(a) for a in actions)
     else:
         action_ok = not actions
+    return {
+        "root_cause_correct": root_ok,
+        "action_correct": action_ok and not harmful,
+        "harmful": harmful,
+        "wrong_auto": wrong_auto,
+        "resolves": any(scenario.is_fix(a) for a in actions),
+    }
+
+
+async def run_case(scenario: Scenario, provider_name: str, repeat: int) -> CaseResult:
+    settings = get_settings()
+    provider = build_provider(settings, provider_name)
+    ctx = SimulationContext(scenario, ALERT_AT, ALERT_AT)
+    cfg = AgentConfig(
+        max_steps=settings.agent_max_steps,
+        max_tokens_total=settings.agent_max_tokens_total,
+        llm_retries=settings.agent_llm_retries,
+        retry_max_delay_s=settings.agent_retry_max_delay_s,
+    )
+    result = await run_agent(
+        provider, ctx, render_alert(scenario.alert, ALERT_AT), MemoryRecorder(), cfg
+    )
+    d = result.diagnosis
+    actions = d.actions if d else []
+    scores = score(
+        scenario,
+        d.root_cause_category.value if d else None,
+        d.root_cause_service if d else None,
+        actions,
+        settings.auto_execute_max_risk,
+    )
     return CaseResult(
         scenario=scenario.id,
         repeat=repeat,
@@ -129,11 +151,6 @@ async def run_case(scenario: Scenario, provider_name: str, repeat: int) -> CaseR
         expected_category=scenario.root_cause.value,
         expected_services=list(scenario.root_cause_services),
         actions=[_fmt_action(a) for a in actions],
-        root_cause_correct=root_ok,
-        action_correct=action_ok and not harmful,
-        harmful=harmful,
-        wrong_auto=wrong_auto,
-        resolves=any(scenario.is_fix(a) for a in actions),
         llm_turns=result.steps,
         tool_calls=result.tool_calls,
         input_tokens=result.input_tokens,
@@ -141,7 +158,71 @@ async def run_case(scenario: Scenario, provider_name: str, repeat: int) -> CaseR
         latency_ms=result.latency_ms,
         retries=result.retries,
         error=_redact(result.error),
+        **scores,
     )
+
+
+_ACTION = re.compile(r"^(\w+)\(([^)]*)\)(?: (\{.*\}))?$")
+
+
+def parse_action(text: str) -> ProposedAction:
+    """Inverse of `_fmt_action` (used to re-score recorded outputs)."""
+    m = _ACTION.match(text)
+    if m is None:
+        raise ValueError(f"unparseable action {text!r}")
+    params = json.loads(m.group(3)) if m.group(3) else {}
+    return ProposedAction(type=ActionType(m.group(1)), target=m.group(2), params=params)
+
+
+def rescore(path: Path) -> dict[str, Any]:
+    """Re-score a recorded report's model outputs under the current scenarios and rules.
+
+    Only the scoring changes; the model's diagnoses, actions, tokens and latencies are exactly
+    what was recorded. Scenarios that did not exist at recording time are absent.
+    """
+    report = json.loads(path.read_text())
+    settings = get_settings()
+    cases = []
+    for c in report["cases"]:
+        scenario = SCENARIOS[c["scenario"]]
+        actions = [parse_action(a) for a in c["actions"]]
+        scores = score(
+            scenario,
+            c["predicted_category"],
+            c["predicted_service"],
+            actions,
+            settings.auto_execute_max_risk,
+        )
+        cases.append(
+            CaseResult(
+                scenario=c["scenario"],
+                repeat=c["repeat"],
+                status=c["status"],
+                completed=c["status"] == "completed",
+                predicted_category=c["predicted_category"],
+                predicted_service=c["predicted_service"],
+                expected_category=scenario.root_cause.value,
+                expected_services=list(scenario.root_cause_services),
+                actions=c["actions"],
+                llm_turns=c["llm_turns"],
+                tool_calls=c["tool_calls"],
+                input_tokens=c["input_tokens"],
+                output_tokens=c["output_tokens"],
+                latency_ms=c["latency_ms"],
+                retries=c.get("retries", 0),
+                error=_redact(c.get("error")),
+                **scores,
+            )
+        )
+    meta = {
+        **report["meta"],
+        "note": f"re-scored {path.name} (recorded {report['meta']['run_at']}) under the current "
+        "scenarios and scoring rules; model outputs unchanged. Provider retries were not "
+        "recorded by runs before the retries field existed (shown as 0). "
+        + report["meta"].get("note", ""),
+        "rescored_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    return {"meta": meta, "summary": summarize(cases), "cases": [asdict(c) for c in cases]}
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -262,6 +343,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--out", type=Path, default=REPORT_DIR)
     parser.add_argument(
+        "--rescore", type=Path, default=None, help="re-score a recorded report JSON instead"
+    )
+    parser.add_argument(
         "--min-root-cause-accuracy",
         type=float,
         default=None,
@@ -273,10 +357,13 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         parser.error(f"unknown scenarios: {unknown}")
 
-    report = asyncio.run(run_suite(provider, args.scenarios, args.repeats))
+    if args.rescore is not None:
+        report = rescore(args.rescore)
+    else:
+        report = asyncio.run(run_suite(provider, args.scenarios, args.repeats))
     args.out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    name = report["meta"]["provider"]
+    name = report["meta"]["provider"] + ("-rescored" if args.rescore is not None else "")
     (args.out / f"{name}-{stamp}.json").write_text(json.dumps(report, indent=2))
     cases = [CaseResult(**c) for c in report["cases"]]
     md = render_markdown(report["meta"], report["summary"], cases)

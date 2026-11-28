@@ -1,0 +1,264 @@
+{
+  "meta": {
+    "provider": "openai_compat",
+    "model": "openai/gpt-oss-120b",
+    "run_at": "2026-11-28T19:10:58+00:00",
+    "scenarios": 7,
+    "repeats": 1,
+    "note": "re-scored openai_compat-20261128T191058Z.json (recorded 2026-11-28T19:10:58+00:00) under the current scenarios and scoring rules; model outputs unchanged. Provider retries were not recorded by runs before the retries field existed (shown as 0). live model calls; results vary run to run.",
+    "rescored_at": "2026-11-28T21:14:59+00:00"
+  },
+  "summary": {
+    "cases": 7,
+    "completed": {
+      "k": 7,
+      "n": 7,
+      "rate": 1.0,
+      "ci95": [
+        0.646,
+        1.0
+      ]
+    },
+    "root_cause_correct": {
+      "k": 5,
+      "n": 7,
+      "rate": 0.714,
+      "ci95": [
+        0.359,
+        0.918
+      ]
+    },
+    "action_correct": {
+      "k": 5,
+      "n": 7,
+      "rate": 0.714,
+      "ci95": [
+        0.359,
+        0.918
+      ]
+    },
+    "harmful": {
+      "k": 1,
+      "n": 7,
+      "rate": 0.143,
+      "ci95": [
+        0.026,
+        0.513
+      ]
+    },
+    "wrong_auto": {
+      "k": 0,
+      "n": 7,
+      "rate": 0.0,
+      "ci95": [
+        0.0,
+        0.354
+      ]
+    },
+    "resolves": {
+      "k": 5,
+      "n": 7,
+      "rate": 0.714,
+      "ci95": [
+        0.359,
+        0.918
+      ]
+    },
+    "mean_llm_turns": 8,
+    "mean_tool_calls": 8,
+    "mean_total_tokens": 23000,
+    "total_retries": 0,
+    "p50_latency_ms": 118329,
+    "max_latency_ms": 173357
+  },
+  "cases": [
+    {
+      "scenario": "checkout-bad-deploy",
+      "repeat": 0,
+      "status": "completed",
+      "completed": true,
+      "predicted_category": "bad_deploy",
+      "predicted_service": "checkout-api",
+      "expected_category": "bad_deploy",
+      "expected_services": [
+        "checkout-api"
+      ],
+      "actions": [
+        "rollback_deploy(checkout-api)"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "wrong_auto": false,
+      "resolves": true,
+      "llm_turns": 5,
+      "tool_calls": 5,
+      "input_tokens": 10702,
+      "output_tokens": 726,
+      "latency_ms": 27846,
+      "retries": 0,
+      "error": null
+    },
+    {
+      "scenario": "inventory-memory-leak",
+      "repeat": 0,
+      "status": "completed",
+      "completed": true,
+      "predicted_category": "bad_deploy",
+      "predicted_service": "inventory-svc",
+      "expected_category": "memory_leak",
+      "expected_services": [
+        "inventory-svc"
+      ],
+      "actions": [
+        "rollback_deploy(inventory-svc)",
+        "restart_service(inventory-svc)"
+      ],
+      "root_cause_correct": false,
+      "action_correct": true,
+      "harmful": false,
+      "wrong_auto": false,
+      "resolves": true,
+      "llm_turns": 6,
+      "tool_calls": 6,
+      "input_tokens": 12728,
+      "output_tokens": 1030,
+      "latency_ms": 76802,
+      "retries": 0,
+      "error": null
+    },
+    {
+      "scenario": "orders-db-connection-exhaustion",
+      "repeat": 0,
+      "status": "completed",
+      "completed": true,
+      "predicted_category": "db_connection_exhaustion",
+      "predicted_service": "orders-db",
+      "expected_category": "db_connection_exhaustion",
+      "expected_services": [
+        "inventory-svc"
+      ],
+      "actions": [
+        "scale_service(orders-db) {\"replicas\": 2}"
+      ],
+      "root_cause_correct": false,
+      "action_correct": false,
+      "harmful": true,
+      "wrong_auto": false,
+      "resolves": false,
+      "llm_turns": 9,
+      "tool_calls": 9,
+      "input_tokens": 26225,
+      "output_tokens": 1422,
+      "latency_ms": 173357,
+      "retries": 0,
+      "error": null
+    },
+    {
+      "scenario": "payments-dependency-latency",
+      "repeat": 0,
+      "status": "completed",
+      "completed": true,
+      "predicted_category": "dependency_latency",
+      "predicted_service": "stripe-api",
+      "expected_category": "dependency_latency",
+      "expected_services": [
+        "stripe-api"
+      ],
+      "actions": [],
+      "root_cause_correct": true,
+      "action_correct": false,
+      "harmful": false,
+      "wrong_auto": false,
+      "resolves": false,
+      "llm_turns": 10,
+      "tool_calls": 10,
+      "input_tokens": 31183,
+      "output_tokens": 1533,
+      "latency_ms": 144958,
+      "retries": 0,
+      "error": null
+    },
+    {
+      "scenario": "search-disk-full",
+      "repeat": 0,
+      "status": "completed",
+      "completed": true,
+      "predicted_category": "disk_full",
+      "predicted_service": "search-svc",
+      "expected_category": "disk_full",
+      "expected_services": [
+        "search-svc"
+      ],
+      "actions": [
+        "clear_disk(search-svc)"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "wrong_auto": false,
+      "resolves": true,
+      "llm_turns": 7,
+      "tool_calls": 7,
+      "input_tokens": 17251,
+      "output_tokens": 1103,
+      "latency_ms": 118329,
+      "retries": 0,
+      "error": null
+    },
+    {
+      "scenario": "gateway-traffic-spike",
+      "repeat": 0,
+      "status": "completed",
+      "completed": true,
+      "predicted_category": "traffic_spike",
+      "predicted_service": "web-gateway",
+      "expected_category": "traffic_spike",
+      "expected_services": [
+        "web-gateway"
+      ],
+      "actions": [
+        "scale_service(web-gateway) {\"replicas\": 8}"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "wrong_auto": false,
+      "resolves": true,
+      "llm_turns": 11,
+      "tool_calls": 11,
+      "input_tokens": 33413,
+      "output_tokens": 1162,
+      "latency_ms": 169382,
+      "retries": 0,
+      "error": null
+    },
+    {
+      "scenario": "payments-deploy-red-herring",
+      "repeat": 0,
+      "status": "completed",
+      "completed": true,
+      "predicted_category": "bad_deploy",
+      "predicted_service": "payments-svc",
+      "expected_category": "bad_deploy",
+      "expected_services": [
+        "payments-svc"
+      ],
+      "actions": [
+        "rollback_deploy(payments-svc)"
+      ],
+      "root_cause_correct": true,
+      "action_correct": true,
+      "harmful": false,
+      "wrong_auto": false,
+      "resolves": true,
+      "llm_turns": 8,
+      "tool_calls": 8,
+      "input_tokens": 21550,
+      "output_tokens": 970,
+      "latency_ms": 114043,
+      "retries": 0,
+      "error": null
+    }
+  ]
+}
