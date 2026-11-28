@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from helix.models import Job
@@ -45,11 +46,30 @@ class ClaimedJob:
         return self.attempts > self.max_attempts
 
 
-def enqueue(session: AsyncSession, job_type: JobType, ref_id: str, max_attempts: int = 3) -> Job:
-    """Add a job to the caller's transaction. It becomes visible to workers on commit."""
-    job = Job(type=job_type, ref_id=ref_id, status="queued", max_attempts=max_attempts)
-    session.add(job)
-    return job
+async def enqueue(
+    session: AsyncSession,
+    job_type: JobType,
+    ref_id: str,
+    max_attempts: int = 3,
+    dedupe_key: str | None = None,
+) -> None:
+    """Add a job to the caller's transaction (visible to workers on commit).
+
+    With a `dedupe_key`, enqueueing the same logical job twice is a no-op.
+    """
+    stmt = (
+        insert(Job)
+        .values(
+            type=job_type,
+            ref_id=ref_id,
+            status="queued",
+            attempts=0,
+            max_attempts=max_attempts,
+            dedupe_key=dedupe_key,
+        )
+        .on_conflict_do_nothing(index_elements=["dedupe_key"])
+    )
+    await session.execute(stmt)
 
 
 _CLAIM = text(
@@ -130,34 +150,65 @@ async def complete(session: AsyncSession, job_id: int, worker: str) -> None:
 async def fail(
     session: AsyncSession, job: ClaimedJob, worker: str, error: str, backoff_s: float
 ) -> str:
-    """Requeue with backoff, or mark dead once attempts are exhausted. Returns the new status."""
-    new_status = "dead" if job.attempts >= job.max_attempts else "queued"
+    """Requeue with backoff. Returns "queued", or "dead" when attempts are exhausted — in that
+    case the job is left untouched (still ours) so the caller can bury it *and* record the
+    failure on the domain object in one fenced transaction (see services.on_job_dead)."""
+    if job.attempts >= job.max_attempts:
+        return "dead"
     row = (
         await session.execute(
             text(
-                "UPDATE jobs SET status = :status, locked_by = NULL, lease_expires_at = NULL, "
+                "UPDATE jobs SET status = 'queued', locked_by = NULL, lease_expires_at = NULL, "
                 "last_error = :error, run_after = now() + make_interval(secs => :backoff), "
                 f"updated_at = now() WHERE {_OWNED} RETURNING id"
             ),
-            {
-                "id": job.id,
-                "worker": worker,
-                "status": new_status,
-                "error": error[:2000],
-                "backoff": backoff_s,
-            },
+            {"id": job.id, "worker": worker, "error": error[:2000], "backoff": backoff_s},
         )
     ).first()
     await session.commit()
-    return new_status if row is not None else "lease_lost"
+    return "queued" if row is not None else "lease_lost"
 
 
-async def bury(session: AsyncSession, job: ClaimedJob, worker: str, error: str) -> None:
-    """Mark an exhausted job dead (fenced), in the caller's transaction."""
-    await session.execute(
-        text(
-            "UPDATE jobs SET status = 'dead', lease_expires_at = NULL, last_error = :error, "
-            f"updated_at = now() WHERE {_OWNED}"
-        ),
-        {"id": job.id, "worker": worker, "error": error[:2000]},
-    )
+async def bury(session: AsyncSession, job: ClaimedJob, worker: str, error: str) -> bool:
+    """Mark a job dead (fenced), in the caller's transaction. False if we no longer own it."""
+    row = (
+        await session.execute(
+            text(
+                "UPDATE jobs SET status = 'dead', lease_expires_at = NULL, last_error = :error, "
+                f"updated_at = now() WHERE {_OWNED} RETURNING id"
+            ),
+            {"id": job.id, "worker": worker, "error": error[:2000]},
+        )
+    ).first()
+    return row is not None
+
+
+async def release(session: AsyncSession, job: ClaimedJob, worker: str) -> bool:
+    """Voluntarily hand a job back after a slice of work (serverless mode).
+
+    The attempt is refunded: yielding is progress, not a failure. Fenced like everything else.
+    """
+    row = (
+        await session.execute(
+            text(
+                "UPDATE jobs SET status = 'queued', locked_by = NULL, lease_expires_at = NULL, "
+                "attempts = GREATEST(attempts - 1, 0), run_after = now(), updated_at = now() "
+                f"WHERE {_OWNED} RETURNING id"
+            ),
+            {"id": job.id, "worker": worker},
+        )
+    ).first()
+    await session.commit()
+    return row is not None
+
+
+async def has_pending(session: AsyncSession) -> bool:
+    row = (
+        await session.execute(
+            text(
+                "SELECT 1 FROM jobs WHERE (status = 'queued' AND run_after <= now()) "
+                "OR (status = 'running' AND lease_expires_at < now()) LIMIT 1"
+            )
+        )
+    ).first()
+    return row is not None

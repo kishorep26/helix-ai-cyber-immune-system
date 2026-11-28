@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -43,6 +44,9 @@ class Incident(Base):
     severity: Mapped[str] = mapped_column(String(8))
     # investigating | awaiting_approval | resolved | unresolved | failed
     status: Mapped[str] = mapped_column(String(24), index=True)
+    # Public mode: incidents belong to the anonymous visitor (signed cookie) who injected them.
+    visitor_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    client_hash: Mapped[str | None] = mapped_column(String(64), index=True)  # salted IP hash
     alert_at: Mapped[datetime]
     created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
     resolved_at: Mapped[datetime | None]
@@ -57,6 +61,15 @@ class Incident(Base):
 
 class AgentRun(Base):
     __tablename__ = "agent_runs"
+    # At most one active run per incident, enforced by the database (no check-then-insert race).
+    __table_args__ = (
+        Index(
+            "uq_agent_runs_one_active",
+            "incident_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"))
@@ -71,7 +84,11 @@ class AgentRun(Base):
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    retries: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Serialised AgentSession between turns: lets a run resume after a crash or across
+    # serverless invocations, and keeps token spend per run (not per attempt).
+    state: Mapped[dict[str, Any] | None]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
 
@@ -106,7 +123,7 @@ class RemediationAction(Base):
     rationale: Mapped[str] = mapped_column(Text, default="")
     risk: Mapped[str] = mapped_column(String(8))
     policy_reason: Mapped[str] = mapped_column(Text, default="")
-    # pending_approval | queued | executed | rejected | blocked | failed
+    # pending_approval | queued | executing | executed | rejected | blocked | failed
     status: Mapped[str] = mapped_column(String(24), index=True)
     decided_by: Mapped[str | None] = mapped_column(String(64))
     decided_at: Mapped[datetime | None]
@@ -121,11 +138,16 @@ class Job(Base):
     """A unit of background work. Postgres is the queue (see helix.jobs)."""
 
     __tablename__ = "jobs"
-    __table_args__ = (Index("ix_jobs_claim", "status", "run_after"),)
+    __table_args__ = (
+        Index("ix_jobs_claim", "status", "run_after"),
+        UniqueConstraint("dedupe_key", name="uq_jobs_dedupe_key"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     type: Mapped[str] = mapped_column(String(32))  # investigate | execute_action
     ref_id: Mapped[str] = mapped_column(String(36))  # AgentRun.id or RemediationAction.id
+    # Idempotency key: a second enqueue of the same logical job is a no-op (e.g. exec:<action>).
+    dedupe_key: Mapped[str | None] = mapped_column(String(80))
     # queued | running | done | dead
     status: Mapped[str] = mapped_column(String(16), default="queued")
     attempts: Mapped[int] = mapped_column(Integer, default=0)

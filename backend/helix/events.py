@@ -79,9 +79,11 @@ class EventBroker:
                     log.warning("event_listener_reconnecting")
                     await self._connect()
                 else:
-                    await self._conn.execute("SELECT 1")
-            except (OSError, asyncpg.PostgresError) as exc:
-                log.warning("event_listener_unavailable", error=str(exc))
+                    await asyncio.wait_for(self._conn.execute("SELECT 1"), timeout=5)
+            except (TimeoutError, OSError, asyncpg.PostgresError) as exc:
+                log.warning("event_listener_unavailable", error=str(exc) or type(exc).__name__)
+                if self._conn is not None:
+                    self._conn.terminate()  # force a fresh connection on the next tick
 
     def _on_notify(self, _conn: object, _pid: int, _channel: str, payload: str) -> None:
         try:

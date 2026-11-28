@@ -5,7 +5,7 @@ It exposes the same typed investigation tools the built-in agent uses, plus faul
 external agent's investigation streams live into the Helix UI, and its proposed actions go through
 the same remediation policy and human-approval gate.
 
-Run: `python -m helix.mcp_server` (stdio transport). Needs DATABASE_URL and REDIS_URL.
+Run: `python -m helix.mcp_server` (stdio transport). Needs DATABASE_URL. Disabled in public mode.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from helix.agent.loop import RunResult
@@ -28,6 +29,7 @@ from helix.domain import Diagnosis
 from helix.models import AgentRun, Incident, RunStep
 from helix.observability import configure_logging, configure_tracing
 from helix.services import (
+    Conflict,
     NotFound,
     append_step,
     build_context,
@@ -50,15 +52,20 @@ def build_server(sessionmaker: async_sessionmaker[AsyncSession], settings: Setti
     server = MCPServer("helix", instructions=INSTRUCTIONS, version="2.0.0")
 
     async def mcp_run(incident_id: str) -> str:
-        async with sessionmaker() as session:
-            run = await session.scalar(
-                select(AgentRun).where(
-                    AgentRun.incident_id == incident_id,
-                    AgentRun.provider == "mcp",
-                    AgentRun.status == "running",
+        """The incident's active "mcp" run, created on first use (race-safe via the unique
+        partial index on active runs)."""
+        for _ in range(3):
+            async with sessionmaker() as session:
+                run = await session.scalar(
+                    select(AgentRun).where(
+                        AgentRun.incident_id == incident_id,
+                        AgentRun.status.in_(("queued", "running")),
+                    )
                 )
-            )
-            if run is None:
+                if run is not None:
+                    if run.provider != "mcp":
+                        raise Conflict("the built-in agent is already investigating this incident")
+                    return run.id
                 run = AgentRun(
                     incident_id=incident_id,
                     provider="mcp",
@@ -67,8 +74,13 @@ def build_server(sessionmaker: async_sessionmaker[AsyncSession], settings: Setti
                     started_at=now(),
                 )
                 session.add(run)
-                await session.commit()
-            return run.id
+                try:
+                    await session.commit()
+                except IntegrityError:
+                    await session.rollback()
+                    continue
+                return run.id
+        raise RuntimeError("could not create or find the MCP run")
 
     async def call(incident_id: str, tool: str, args: dict[str, Any]) -> str:
         async with sessionmaker() as session:
@@ -79,7 +91,10 @@ def build_server(sessionmaker: async_sessionmaker[AsyncSession], settings: Setti
             ctx = build_context(incident, list(incident.actions))
         clean = {k: v for k, v in args.items() if v is not None}
         outcome = execute_tool(ctx, tool, clean)
-        run_id = await mcp_run(incident_id)
+        try:
+            run_id = await mcp_run(incident_id)
+        except Conflict as exc:
+            return f"error: {exc}"
         await append_step(
             sessionmaker,
             run_id,
@@ -233,7 +248,10 @@ def build_server(sessionmaker: async_sessionmaker[AsyncSession], settings: Setti
             return f"error: invalid diagnosis: {exc.errors()}"
         if diagnosis.root_cause_service not in SERVICES:
             return f"error: unknown service. Known: {sorted(SERVICES)}"
-        run_id = await mcp_run(incident_id)
+        try:
+            run_id = await mcp_run(incident_id)
+        except Conflict as exc:
+            return f"error: {exc}"
         async with sessionmaker() as session:
             tool_calls = await session.scalar(
                 select(func.count()).select_from(RunStep).where(RunStep.run_id == run_id)
@@ -271,10 +289,12 @@ def build_server(sessionmaker: async_sessionmaker[AsyncSession], settings: Setti
 
 def main() -> None:
     settings = get_settings()
+    if settings.public_mode:
+        raise SystemExit("the MCP server is disabled when PUBLIC_MODE=true")
     # stdout carries the MCP protocol, so logs must go to stderr.
     configure_logging(settings, stream=sys.stderr)
     configure_tracing(settings, "mcp")
-    db = Database(settings.database_url)
+    db = Database.from_settings(settings)
     build_server(db.sessionmaker, settings).run("stdio")
 
 

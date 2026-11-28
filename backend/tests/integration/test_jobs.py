@@ -21,8 +21,16 @@ pytestmark = pytest.mark.integration
 async def _enqueue(db: Database, n: int = 1) -> None:
     async with db.sessionmaker() as s:
         for i in range(n):
-            jobs.enqueue(s, "execute_action", f"ref-{i}")
+            await jobs.enqueue(s, "execute_action", f"ref-{i}")
         await s.commit()
+
+
+async def test_enqueue_is_idempotent_with_a_dedupe_key(db: Database) -> None:
+    async with db.sessionmaker() as s:
+        for _ in range(3):
+            await jobs.enqueue(s, "execute_action", "a1", dedupe_key="exec:a1")
+        await s.commit()
+        assert len((await s.scalars(select(Job))).all()) == 1
 
 
 async def test_skip_locked_gives_each_job_to_one_worker(db: Database) -> None:
@@ -88,7 +96,7 @@ async def test_handler_exception_is_retried_then_dead_and_worker_survives(
     async with db.sessionmaker() as s:
         await create_incident(s, settings, "search-disk-full", "fake")
     outcomes = [await poll_once(db.sessionmaker, settings, "w1") for _ in range(3)]
-    assert outcomes == ["failed:queued", "failed:queued", "failed:dead"]
+    assert outcomes == ["failed:queued", "failed:queued", "failed:dead"]  # transient: retried
     async with db.sessionmaker() as s:
         job = await s.scalar(select(Job))
         assert job is not None and job.status == "dead" and "exploded" in (job.last_error or "")
@@ -113,3 +121,67 @@ async def test_worker_that_lost_its_lease_cannot_write(db: Database, settings: S
         assert (await s.scalars(select(RunStep))).all() == []
         run = await s.get(AgentRun, job.ref_id)
         assert run is not None and run.status == "queued"
+
+
+async def test_deterministic_failures_are_not_retried(
+    db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.exc import DataError
+
+    import helix.worker as worker
+
+    async def bad_data(*args: object, **kwargs: object) -> None:
+        raise DataError("INSERT ...", {}, Exception("value too long for type character varying"))
+
+    monkeypatch.setattr(worker, "run_investigation", bad_data)
+    async with db.sessionmaker() as s:
+        await create_incident(s, settings, "search-disk-full", "fake")
+    assert await poll_once(db.sessionmaker, settings, "w1") == "failed:dead"
+    assert await poll_once(db.sessionmaker, settings, "w1") is None
+    async with db.sessionmaker() as s:
+        job = await s.scalar(select(Job))
+        assert job is not None and job.attempts == 1 and "permanent" in (job.last_error or "")
+
+
+async def test_bury_is_fenced(db: Database, settings: Settings) -> None:
+    from helix.services import on_job_dead
+
+    async with db.sessionmaker() as s:
+        await create_incident(s, settings, "search-disk-full", "fake")
+    async with db.sessionmaker() as s:
+        job = await jobs.claim(s, "w1", 30)
+        assert job is not None
+        await s.execute(text("UPDATE jobs SET locked_by = 'w2'"))
+        await s.commit()
+    await on_job_dead(db.sessionmaker, job, "w1")  # w1 lost the job: must not touch anything
+    async with db.sessionmaker() as s:
+        run = await s.scalar(select(AgentRun))
+        assert run is not None and run.status == "queued"
+        assert (await s.scalar(select(Job))).status == "running"  # type: ignore[union-attr]
+
+
+async def test_serverless_slices_resume_the_same_session(db: Database, settings: Settings) -> None:
+    """slice_budget ~0: every tick does one LLM turn, persists the session and yields."""
+    from helix.models import RunStep
+    from helix.worker import run_slice
+
+    sliced = settings.model_copy(update={"execution_mode": "serverless", "slice_budget_s": 0.0})
+    async with db.sessionmaker() as s:
+        incident = await create_incident(s, sliced, "checkout-bad-deploy", "fake")
+    ticks = []
+    for _ in range(10):
+        out = await run_slice(db.sessionmaker, sliced)
+        ticks.append(out["processed"])
+        if not out["more"]:
+            break
+    assert ticks[:3] == [["yielded"], ["yielded"], ["yielded"]] and ticks[3] == ["done"]
+    async with db.sessionmaker() as s:
+        run = await s.scalar(select(AgentRun))
+        assert run is not None and run.status == "completed" and run.steps == 4
+        assert run.state is None  # cleared once finished
+        seqs = [r.seq for r in (await s.scalars(select(RunStep).order_by(RunStep.seq))).all()]
+        assert seqs == list(range(1, len(seqs) + 1))
+        job = await s.scalar(select(Job).where(Job.type == "investigate"))
+        assert job is not None and job.status == "done" and job.attempts == 1
+        inc = await s.get(Incident, incident.id)
+        assert inc is not None and inc.status == "awaiting_approval"
