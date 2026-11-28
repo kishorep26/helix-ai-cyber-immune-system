@@ -46,3 +46,4 @@ __pycache__/
 *.egg-info/
 .env.*
 !.env.example
+.idea/
