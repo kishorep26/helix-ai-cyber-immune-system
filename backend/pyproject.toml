@@ -44,9 +44,6 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["helix", "evals"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"helix/sim/runbooks" = "helix/sim/runbooks"
-
 [tool.ruff]
 line-length = 100
 target-version = "py312"
