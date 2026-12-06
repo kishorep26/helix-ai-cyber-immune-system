@@ -122,11 +122,17 @@ def _check_diagnosis(diagnosis: Diagnosis) -> str | None:
 
 
 def backoff_delay(cfg: AgentConfig, attempt: int, retry_after: float | None) -> float:
-    """Full-jitter exponential backoff, never shorter than the server's retry-after."""
+    """Exponential backoff with jitter, never shorter than the server's retry-after.
+
+    When the provider sent a retry-after (rate limits), the backoff keeps a floor of half the
+    exponential step: token-per-minute limits often advertise a sub-second retry-after that is
+    too optimistic for the next, larger request, so pure full jitter can retry into the same wall.
+    """
     exp = min(cfg.retry_base_delay_s * (2**attempt), cfg.retry_max_delay_s)
-    delay = random.uniform(0, exp)
-    if retry_after is not None:
-        delay = max(delay, retry_after)
+    if retry_after is None:
+        delay = random.uniform(0, exp)
+    else:
+        delay = max(retry_after, random.uniform(exp / 2, exp))
     return min(delay, cfg.retry_max_delay_s)
 
 
@@ -216,7 +222,12 @@ class AgentSession:
                     await self.recorder.record(
                         "retry",
                         self.provider.name,
-                        {"error": str(exc)[:500], "delay_s": round(delay, 2), "attempt": attempt},
+                        # The trace is public: never store raw provider text (it names the org).
+                        {
+                            "error": public_llm_error(exc),
+                            "delay_s": round(delay, 2),
+                            "attempt": attempt,
+                        },
                     )
                     log.warning("llm_transient_error", error=str(exc)[:200], retry_in_s=delay)
                     attempt += 1

@@ -272,6 +272,13 @@ def test_backoff_has_jitter_and_honours_retry_after() -> None:
     assert backoff_delay(cfg, 0, 999.0) == 30.0
 
 
+def test_rate_limit_backoff_keeps_exponential_floor() -> None:
+    # Groq's TPM limit can advertise retry-after=0.36s that is far too short for the next request.
+    cfg = AgentConfig(retry_base_delay_s=1, retry_max_delay_s=60)
+    assert all(8 <= backoff_delay(cfg, 4, 0.36) <= 16 for _ in range(50))
+    assert all(backoff_delay(cfg, 0, 0.36) >= 0.5 for _ in range(50))
+
+
 async def test_fake_provider_end_to_end() -> None:
     scenario = SCENARIOS["payments-deploy-red-herring"]
     result = await run_agent(
