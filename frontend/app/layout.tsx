@@ -1,3 +1,4 @@
+import { Analytics } from "@vercel/analytics/next";
 import type { Metadata } from "next";
 import { JetBrains_Mono, Rajdhani } from "next/font/google";
 import type { ReactNode } from "react";
@@ -20,7 +21,9 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body className={`${jetbrains.variable} ${rajdhani.variable} antialiased`}>{children}</body>
+      <body className={`${jetbrains.variable} ${rajdhani.variable} antialiased`}>{children}
+        <Analytics />
+      </body>
     </html>
   );
 }
