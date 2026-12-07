@@ -42,9 +42,14 @@
     "vitest": "^5.1.2"
   },
   "engines": {
-    "node": ">=26.13.0"
+    "node": "26.x"
   },
   "allowScripts": {
     "fsevents": false
+  },
+  "overrides": {
+    "@typescript-eslint/typescript-estree": {
+      "@typescript/native": "$@typescript/native"
+    }
   }
 }
