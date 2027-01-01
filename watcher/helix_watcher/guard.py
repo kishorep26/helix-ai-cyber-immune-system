@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -127,7 +128,7 @@ class Hosted:
     def vet_url(self, url: str) -> None:
         """Raise NotAllowed unless a stranger may have this address opened.
 
-        Where its name leads is checked later, by `is_public`.
+        Where its name leads is checked later, by `is_public` and `vet_addresses`.
         """
         if len(url) > MAX_URL_CHARS:
             raise NotAllowed(TOO_LONG)
@@ -150,6 +151,46 @@ class Hosted:
             raise NotAllowed(OTHER_PORT)
         if _is_below(host, (urlsplit(self.contact).hostname or "", *self.own_hosts)):
             raise NotAllowed(OWN_HOST)
+
+    def vet_addresses(self, url: str, addresses: tuple[str, ...]) -> None:
+        """Called before each connection, with the only addresses it may go to. All are public.
+
+        For a caller that limits how often one server is asked. It may raise anything to stop the
+        check. A second lookup of its own could be answered differently.
+        """
+
+
+#: Dots that browsers accept in a name.
+_DOTS = re.compile("[.\u3002\uff0e\uff61]")
+
+
+def ascii_name(name: str) -> str:
+    """A name, perhaps with a port, as browsers write it in plain ASCII, or ValueError.
+
+    Also turns look-alikes of digits and dots into plain ones, before they are vetted.
+    """
+    if name.isascii():
+        return name
+    start, colon, port = name.rpartition(":")
+    if colon and port.isdecimal():
+        return f"{ascii_name(start)}:{port}"
+    return ".".join(_ascii_label(label) for label in _DOTS.split(name))
+
+
+def _ascii_label(label: str) -> str:
+    # The work grows with the square of the length, and a longer one is never valid.
+    if len(label) > 63:
+        raise ValueError("label too long")
+    if not any(letter in label for letter in "\u00df\u1e9e\u03c2"):
+        return label.encode("idna").decode("ascii")
+    # The library follows the rules of 2003, which turn these letters into "ss" and another sigma.
+    # Browsers follow those of 2008. There the name belongs to somebody else.
+    for letter in label:
+        letter.encode("idna")  # refuses what no name may contain
+    plain = unicodedata.normalize("NFKC", "".join(letter.lower() for letter in label))
+    if "." in plain:
+        raise ValueError("a dot in disguise")
+    return "xn--" + plain.encode("punycode").decode("ascii")
 
 
 def _is_below(host: str, names: tuple[str, ...]) -> bool:

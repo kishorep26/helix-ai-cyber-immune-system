@@ -15,7 +15,11 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit, urlunsplit
 
 HIDDEN = "[hidden]"
-MAX_HEADER_CHARS = 2000
+MAX_ADDRESS_CHARS = 2000
+#: How much of any other header is searched for secrets, and how much is kept. What is searched is
+#: longer, so that a secret at the cut is still recognised.
+MAX_HEADER_CHARS = 600
+MAX_KEPT_HEADER_CHARS = 300
 
 #: Response headers worth keeping. Everything else is dropped, cookies above all.
 KEPT_HEADERS = frozenset(
@@ -113,6 +117,8 @@ def keep_headers(headers: Mapping[str, str]) -> dict[str, str]:
         lower = name.lower()
         if lower in KEPT_HEADERS:
             # Cut first as well: a header can hold 64 KB, and searching that for secrets is slow.
-            value = value[:MAX_HEADER_CHARS]
-            kept[lower] = redact_url(value) if lower == "location" else redact(value)[:300]
+            if lower == "location":
+                kept[lower] = redact_url(value[:MAX_ADDRESS_CHARS])
+            else:
+                kept[lower] = redact(value[:MAX_HEADER_CHARS])[:MAX_KEPT_HEADER_CHARS]
     return kept

@@ -11,6 +11,7 @@ import errno
 import http.client
 import io
 import json
+import os
 import re
 import socket
 import ssl
@@ -23,6 +24,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from functools import lru_cache, partial
 from http.cookiejar import CookieJar
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
@@ -56,6 +58,11 @@ _META_CHARSET = re.compile(rb"<meta[^>]{0,200}charset=[\"']?([\w-]{1,40})", re.I
 MAX_RECEIVED_BYTES = MAX_BODY_BYTES + 512 * 1024
 #: Each piece counts as at least this much, because handling it takes time too.
 _MIN_PIECE = 64
+#: Hosted mode allows less. Each part of an answer costs processor time, also parts that are then
+#: thrown away, and a site can multiply that with redirects.
+MAX_BODY_BYTES_HOSTED = 256 * 1024
+MAX_HEADER_BYTES_HOSTED = 64 * 1024
+MAX_COOKIE_CHARS_HOSTED = 4096
 #: How many addresses of one name are tried in hosted mode.
 _MAX_ADDRESSES = 4
 
@@ -407,6 +414,7 @@ def _request(
         if facts.addresses and not usable:
             raise _ProbeFailed(ErrorKind.NOT_POSSIBLE, "Helix cannot reach IPv6-only sites")
         facts.addresses = usable[:_MAX_ADDRESSES]
+        hosted.vet_addresses(facts.url, facts.addresses)
     elif not private_ok and not all(guard.is_public(a) for a in facts.addresses):
         facts.addresses = ()  # an issue can be public, so it does not say where this led
         if facts.redirected:
@@ -425,8 +433,7 @@ def _request(
             facts.enter(Step.TLS)
             sock = _secure(sock, host, facts, deadline)
         facts.enter(Step.RESPONSE)
-        agent = f"helix-watcher/{__version__}" + (f" (+{hosted.contact})" if hosted else "")
-        _exchange(sock, facts, method, body, body_type, deadline, agent)
+        _exchange(sock, facts, method, body, body_type, deadline, hosted)
     finally:
         sock.close()
 
@@ -477,9 +484,18 @@ def _connect(addresses: tuple[str, ...], port: int, deadline: _Deadline) -> sock
     )
 
 
-def _secure(sock: socket.socket, host: str, facts: _Facts, deadline: _Deadline) -> ssl.SSLSocket:
+@lru_cache(maxsize=1)
+def _tls_settings(cert_file: str | None, cert_dir: str | None) -> ssl.SSLContext:
+    """Made once for the whole process, because reading all authorities costs more processor time
+    than the rest of a check. The arguments are what OpenSSL itself reads, so a change is noticed.
+    """
     context = ssl.create_default_context()
     context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+def _secure(sock: socket.socket, host: str, facts: _Facts, deadline: _Deadline) -> ssl.SSLSocket:
+    context = _tls_settings(os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
     sock.settimeout(deadline.left())
     try:
         secure = context.wrap_socket(sock, server_hostname=host)
@@ -517,23 +533,23 @@ class _TooMuch(http.client.HTTPException):
 
 
 class _Metered(io.RawIOBase):
-    """Passes on what a socket receives, up to a limit.
+    """Passes on what a socket receives, up to a limit, `left`.
 
     The deadline alone would let a server keep this machine busy until then, with headers or
     "100 Continue" answers that never end.
     """
 
-    def __init__(self, source: io.RawIOBase) -> None:
+    def __init__(self, source: io.RawIOBase, left: int) -> None:
         self._source = source
-        self._left = MAX_RECEIVED_BYTES
+        self.left = left
 
     def readable(self) -> bool:
         return True
 
     def readinto(self, buffer: Any) -> int | None:
         count: int | None = self._source.readinto(buffer)
-        self._left -= max(count or 0, _MIN_PIECE)
-        if self._left < 0:
+        self.left -= max(count or 0, _MIN_PIECE)
+        if self.left < 0:
             raise _TooMuch
         return count
 
@@ -543,11 +559,18 @@ class _Metered(io.RawIOBase):
 
 
 class _Response(http.client.HTTPResponse):
-    def __init__(self, sock: socket.socket, *args: Any, **options: Any) -> None:
+    def __init__(self, allowed: int, sock: socket.socket, *args: Any, **options: Any) -> None:
         super().__init__(sock, *args, **options)
         unmetered = self.fp
-        self.fp = io.BufferedReader(_Metered(sock.makefile("rb", buffering=0)))
+        self.meter = _Metered(sock.makefile("rb", buffering=0), allowed)
+        self.fp = io.BufferedReader(self.meter)
         unmetered.close()
+
+    def _read_status(self) -> tuple[str, int, str]:
+        """The library skips "100 Continue" and takes other early hints for the answer itself."""
+        version, status, reason = super()._read_status()  # type: ignore[misc]
+        hint = 100 < status < 200 and status != http.client.SWITCHING_PROTOCOLS
+        return version, http.client.CONTINUE if hint else status, reason
 
 
 def _exchange(
@@ -557,17 +580,18 @@ def _exchange(
     body: bytes | None,
     body_type: str | None,
     deadline: _Deadline,
-    agent: str,
+    hosted: Hosted | None,
 ) -> None:
     parts = urlsplit(facts.url)
     host = parts.netloc.rpartition("@")[2]
     connection = http.client.HTTPConnection(host)
     connection.sock = sock
-    connection.response_class = _Response
+    received = MAX_RECEIVED_BYTES if hosted is None else MAX_HEADER_BYTES_HOSTED
+    connection.response_class = partial(_Response, received)  # type: ignore[assignment]
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     headers = {
         "Host": host,
-        "User-Agent": agent,
+        "User-Agent": f"helix-watcher/{__version__}" + (f" (+{hosted.contact})" if hosted else ""),
         "Accept": "*/*",
         "Accept-Encoding": "identity",
         "Cache-Control": "no-cache",
@@ -578,7 +602,8 @@ def _exchange(
     # The cookie jar of the standard library decides which cookies may go to which address.
     request = Request(facts.url)
     facts.cookies.add_cookie_header(request)
-    if cookie := request.get_header("Cookie"):
+    cookie = request.get_header("Cookie")
+    if cookie and (hosted is None or len(cookie) <= MAX_COOKIE_CHARS_HOSTED):
         headers["Cookie"] = cookie
 
     # A socket timeout restarts with every byte, so a slow drip could last for ever. This ends
@@ -604,8 +629,16 @@ def _exchange(
         for name, value in response.getheaders():
             facts.headers.setdefault(name.lower(), value)
         facts.enter(Step.BODY)
-        facts.body = response.read(MAX_BODY_BYTES)
-        ended_early = bool(response.length) and len(facts.body) < MAX_BODY_BYTES
+        most = MAX_BODY_BYTES
+        if hosted is not None:
+            if facts.status in _REDIRECTS and "location" in facts.headers:
+                return  # nobody sees the text of a redirect
+            most = MAX_BODY_BYTES_HOSTED
+            assert isinstance(response, _Response)
+            # A quarter more for the bookkeeping of a body sent in pieces.
+            response.meter.left = most + most // 4
+        facts.body = response.read(most)
+        ended_early = bool(response.length) and len(facts.body) < most
     except TimeoutError:
         raise
     except (OSError, http.client.HTTPException, ValueError) as exc:

@@ -17,7 +17,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 from helix_watcher.causes import Cause, CauseName
 from helix_watcher.check import CheckResult, Control, Status, run_check
-from helix_watcher.config import DEFAULT_CONTROL_URLS, Check, guess_host
+from helix_watcher.config import DEFAULT_CONTROL_URLS, Check, Host, guess_host
 from helix_watcher.guard import (
     HAS_LOGIN,
     MAX_URL_CHARS,
@@ -26,6 +26,7 @@ from helix_watcher.guard import (
     TOO_LONG,
     Hosted,
     NotAllowed,
+    ascii_name,
 )
 from helix_watcher.probe import ErrorKind, Observation, Step, probe
 from helix_watcher.redact import redact_url
@@ -44,6 +45,10 @@ _STEP_NAMES = {
     Step.RESPONSE: "wait",
     Step.BODY: "read",
 }
+_MAY_SLEEP = (
+    "Check again in a minute. If the site answers then, it was asleep, as free hosts do with sites "
+    "that nobody visits. If not, look in the app's logs for requests that hang."
+)
 _LOOK_YOURSELF = (
     "Open the site in your own browser to see what visitors see, and try Helix again later."
 )
@@ -74,6 +79,8 @@ class WebResult(TypedDict):
     status: int | None
     #: lookup, connect, tls, wait, read and total, for the try that decided the verdict.
     timings_ms: dict[str, float] | None
+    #: The step of that try which could not be finished, by the same names. Null when all were.
+    stopped_at: str | None
     tries: int
     failed_tries: int
     #: When that try started, in UTC.
@@ -140,10 +147,7 @@ def _read_address(typed: str) -> tuple[str, bool]:
         text = "https://" + text.removeprefix("//")
     try:
         parts = urlsplit(text)
-        netloc = parts.netloc
-        if not netloc.isascii():
-            # Also turns look-alikes of digits and dots into plain ones, before they are vetted.
-            netloc = netloc.encode("idna").decode("ascii")
+        netloc = ascii_name(parts.netloc)
     except ValueError:  # includes the errors of the encoding
         raise NotAllowed(NOT_AN_ADDRESS) from None
     path, query = (quote(part, safe=string.punctuation) for part in (parts.path, parts.query))
@@ -175,6 +179,10 @@ def _from_check(result: CheckResult, hosted: Hosted, assumed_https: bool) -> Web
             CauseName.TIMEOUT,
         ):
             next_step += _TRY_HTTP
+    if verdict == "broken" and _may_be_asleep(result):
+        # A name of one's own can lead to a sleeping service too, and nothing outside shows it.
+        verdict, cause, next_step = "could not check", None, _MAY_SLEEP
+        summary = "the site took the request twice but did not answer in time"
     timings = {
         name: round(seen.timings.get(step, 0) * 1000, 1) for step, name in _STEP_NAMES.items()
     }
@@ -185,15 +193,33 @@ def _from_check(result: CheckResult, hosted: Hosted, assumed_https: bool) -> Web
         cause=cause,
         next_step=next_step,
         note=note,
-        evidence=_evidence(seen, cause),
+        evidence=_evidence(seen, result.cause),
         address=seen.url,
         final_address=seen.final_url if seen.got_response else None,
         status=seen.status,
         timings_ms=timings,
+        stopped_at=_stopped_at(seen),
         tries=len(result.tries),
         failed_tries=result.failed_tries,
         checked_at=seen.started_at,
     )
+
+
+def _may_be_asleep(result: CheckResult) -> bool:
+    """Whether a site only kept silent, and had less time than a sleeping one needs."""
+    return guess_host(result.check.url) is not Host.RENDER and all(
+        seen.error is not None
+        and (seen.error.kind, seen.error.step) == (ErrorKind.TIMEOUT, Step.RESPONSE)
+        for seen in result.tries
+    )
+
+
+def _stopped_at(seen: Observation) -> str | None:
+    if seen.error is None or seen.error.kind in (ErrorKind.NOT_ALLOWED, ErrorKind.REDIRECT):
+        return None
+    if seen.error.kind is ErrorKind.NOT_POSSIBLE and seen.got_response:  # too many redirects
+        return None
+    return _STEP_NAMES[seen.error.step]
 
 
 def _evidence(seen: Observation, cause: Cause | None) -> list[str]:
@@ -221,6 +247,7 @@ def _result(
     final_address: str | None = None,
     status: int | None = None,
     timings_ms: dict[str, float] | None = None,
+    stopped_at: str | None = None,
     tries: int = 0,
     failed_tries: int = 0,
     checked_at: datetime | None = None,
@@ -243,6 +270,7 @@ def _result(
         "final_address": final_address,
         "status": status,
         "timings_ms": timings_ms,
+        "stopped_at": stopped_at,
         "tries": tries,
         "failed_tries": failed_tries,
         "checked_at": (checked_at or datetime.now(UTC)).isoformat(timespec="seconds"),

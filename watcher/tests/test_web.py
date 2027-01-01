@@ -251,9 +251,8 @@ def test_the_whole_check_ends_in_time(online: Internet, port: int) -> None:
     start = time.monotonic()
     result = check_address("http://shop.example/silent", hosted, sleep=lambda _: None)
     assert time.monotonic() - start < 1.3
-    assert result["verdict"] == "broken"
-    assert result["cause"] is not None
-    assert result["cause"]["name"] == "timeout"
+    assert (result["verdict"], result["tries"]) == ("could not check", 2)  # it may be asleep
+    assert "did not answer in time" in result["summary"]
 
 
 def test_a_fault_in_helix_is_not_blamed_on_the_site(
