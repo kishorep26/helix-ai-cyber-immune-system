@@ -39,3 +39,8 @@ packages = ["helix_watcher", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# The website installs this folder. Without this, uv would keep an older copy of the code for as
+# long as the version number stays the same.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "helix_watcher/**/*.py" }]

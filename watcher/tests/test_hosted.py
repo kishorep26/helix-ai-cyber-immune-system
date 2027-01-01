@@ -15,7 +15,7 @@ import pytest
 
 from helix_watcher import __version__
 from helix_watcher.config import Check
-from helix_watcher.guard import Hosted
+from helix_watcher.guard import Hosted, NotAllowed
 from helix_watcher.probe import ErrorKind, Observation, Step, probe
 from tests.conftest import Internet
 from tests.test_guard import PUBLIC, REFUSED, inside, octal, spellings
@@ -211,6 +211,23 @@ def test_settings_of_the_other_mode_are_refused(internet: Internet, check: Check
 def test_the_contact_must_be_an_address(contact: str) -> None:
     with pytest.raises(ValueError, match="contact"):
         Hosted(contact=contact)
+
+
+def test_a_pattern_covers_every_deployment_and_no_neighbour() -> None:
+    hosted = Hosted(HOSTED.contact, own_hosts=("helix-*-me.host.example",))
+    for own in (
+        "helix-abc123-me.host.example",
+        "HELIX-git-web-me.host.example.",
+        "a.helix-1-me.host.example",
+    ):
+        with pytest.raises(NotAllowed):
+            hosted.vet_url(f"https://{own}/")
+    for other in (
+        "shop-abc123-me.host.example",
+        "helix-a.b-me.host.example",
+        "helix-1-me.host.examples",
+    ):
+        hosted.vet_url(f"https://{other}/")
 
 
 def test_own_hosts_must_be_a_list() -> None:

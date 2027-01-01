@@ -11,6 +11,7 @@ import ipaddress
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 from helix_watcher.config import Host, guess_host, valid_hostname
@@ -98,7 +99,7 @@ class Hosted:
     #: The page that explains the checks. Every checked site sees it in the User-Agent.
     contact: str
     #: Hosts that lead to Helix itself. They and everything below them are refused, like the host
-    #: of `contact`.
+    #: of `contact`. A `*` stands for any part of a label.
     own_hosts: tuple[str, ...] = ()
     max_redirects: int = 5
     seconds_per_try: float = 10
@@ -194,4 +195,9 @@ def _ascii_label(label: str) -> str:
 
 
 def _is_below(host: str, names: tuple[str, ...]) -> bool:
-    return any(f".{host}".endswith(f".{name.lower().strip('.')}") for name in names if name)
+    return any(_pattern(name).fullmatch(host.lower()) for name in names if name)
+
+
+@lru_cache(maxsize=256)
+def _pattern(name: str) -> re.Pattern[str]:
+    return re.compile(r"(?:.*\.)?" + re.escape(name.lower().strip(".")).replace(r"\*", "[^.]*"))
