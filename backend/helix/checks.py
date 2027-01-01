@@ -1,17 +1,18 @@
 """Count first, then let the engine look.
 
 The engine asks `Hosted.vet_url` about every address just before it opens it: the typed one, and
-each one a redirect leads to. `_Counting` uses that moment to count, so nobody can get around the
-limits for a site by sending Helix there through a redirect.
+each one a redirect leads to. Then it asks `Hosted.vet_addresses` about the servers that the name
+leads to, just before it connects to one of them. `_Counting` uses both moments to count, so nobody
+can get around the limits with a redirect, or with a name server that changes its answers.
 """
 
 from __future__ import annotations
 
 import secrets
-import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from typing import Any
 from urllib.parse import urlsplit
@@ -22,19 +23,17 @@ from helix.engine import (
     Hosted,
     WebResult,
     check_address,
-    is_public,
     probe,
     redact,
 )
-from helix.limits import PLACE, REUSE_SECONDS, Keys, refusal
+from helix.limits import REUSE_SECONDS, Keys, refusal
 from helix.logs import log
 from helix.opt_out import OptOutAnswer, file_address, read_wish
 from helix.problems import Code, Problem, opted_out, unavailable
 from helix.store import Rule, Store, StoreDown, Taken, Usage
 
-LOOKUP_SECONDS = 5
-#: More addresses than any ordinary name has. Counting them all would only make work.
-MAX_IPS = 16
+#: How many visitors over their limit are remembered without asking the store.
+MAX_REMEMBERED = 10_000
 
 
 @dataclass(frozen=True)
@@ -54,27 +53,14 @@ class _Reused(Exception):
 @dataclass(frozen=True, kw_only=True)
 class _Counting(Hosted):
     before_opening: Callable[[str], None]
+    before_connecting: Callable[[str, tuple[str, ...]], None]
 
     def vet_url(self, url: str) -> None:
         super().vet_url(url)
         self.before_opening(url)
 
-
-def look_up(host: str) -> list[str]:
-    """The public IPv4 addresses of a name, which are the ones the engine may connect to."""
-    found: list[str] = []
-
-    def ask() -> None:
-        try:
-            infos = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
-        except (OSError, UnicodeError):
-            return  # the engine will find out the same and say it better
-        found.extend(dict.fromkeys(str(info[4][0]) for info in infos))
-
-    thread = threading.Thread(target=ask, daemon=True)  # the system's lookup takes no time limit
-    thread.start()
-    thread.join(LOOKUP_SECONDS)
-    return [ip for ip in found if is_public(ip)][:MAX_IPS]
+    def vet_addresses(self, url: str, addresses: tuple[str, ...]) -> None:
+        self.before_connecting(url, addresses)
 
 
 class Checker:
@@ -82,6 +68,9 @@ class Checker:
         self._store = store
         self._hosted = hosted
         self._keys = Keys(salt)
+        #: Visitors who are over their limit, and the answer they get until it ends.
+        self._over: dict[str, Problem] = {}
+        self._lock = threading.Lock()
 
     def check(self, typed: str, network: str) -> Answer:
         """Check an address for the visitor in this network, or raise a Problem that says why not.
@@ -90,10 +79,10 @@ class Checker:
         """
         started = time.monotonic()
         remaining = self._count_visitor(network)
-        gate = _Gate(self._store, self._keys, self._take)
+        gate = self._gate(network)
         result: WebResult | None = None
         try:
-            result = check_address(typed, self._counting(gate.before_opening))
+            result = check_address(typed, self._counting(gate, gate.before_opening))
         except _Reused as earlier:
             log("check", outcome="reused")
             return Answer(earlier.result, True, remaining)
@@ -123,8 +112,8 @@ class Checker:
         """
         remaining = self._count_visitor(network)
         host, url = file_address(typed)
-        gate = _Gate(self._store, self._keys, self._take)
-        hosted = replace(self._counting(gate.before_opening_the_file), max_redirects=0)
+        gate = self._gate(network)
+        hosted = replace(self._counting(gate, gate.before_opening_the_file), max_redirects=0)
         try:
             seen = probe(Check("opt-out", url, hosted.seconds_per_try), hosted)
         finally:
@@ -141,19 +130,38 @@ class Checker:
         log("opt_out", host=redact(host), wish=wish.blocked, status=seen.status)
         return OptOutAnswer(host, wish, blocked_by, self._store.lasting, remaining)
 
-    def _counting(self, before_opening: Callable[[str], None]) -> _Counting:
+    def _gate(self, network: str) -> _Gate:
+        return _Gate(self._store, self._keys, self._take, network, self._hosted)
+
+    def _counting(self, gate: _Gate, before_opening: Callable[[str], None]) -> _Counting:
         same = {field.name: getattr(self._hosted, field.name) for field in fields(Hosted)}
-        return _Counting(**same, before_opening=before_opening)
+        return _Counting(
+            **same, before_opening=before_opening, before_connecting=gate.before_connecting
+        )
 
     def _count_visitor(self, network: str) -> tuple[int, int]:
         """Count a request and say how many are left, in ten minutes and in a day.
 
         Comes before anything is known about the address, so that trying out what Helix refuses
-        is not free either.
+        is not free either. Who goes on asking over the limit is answered from memory: a flood of
+        refusals must not turn into as many questions to the store.
         """
+        known = self._over.get(network)
+        if known is not None and known.retry_at is not None and time.time() < known.retry_at:
+            raise Problem(known.code, known.message, known.retry_at)
         rules = self._keys.visitor(network)
+        try:
+            usage = self._take(rules)
+        except Problem as problem:
+            if problem.code is Code.VISITOR_LIMIT:
+                with self._lock:
+                    if len(self._over) >= MAX_REMEMBERED:
+                        self._over.clear()
+                    # A copy, because the one that is raised keeps hold of everything on its way.
+                    self._over[network] = Problem(problem.code, problem.message, problem.retry_at)
+            raise
         ten_minutes, day = (
-            max(0, rule.most - use.used) for rule, use in zip(rules, self._take(rules), strict=True)
+            max(0, rule.most - use.used) for rule, use in zip(rules, usage, strict=True)
         )
         return ten_minutes, day
 
@@ -179,14 +187,19 @@ class _Gate:
         store: Store,
         keys: Keys,
         take: Callable[[list[Rule], str | None], list[Usage]],
+        network: str,
+        hosted: Hosted,
     ) -> None:
         self._store = store
         self._keys = keys
         self._take = take
         self._holder = secrets.token_hex(8)
         self._address: str | None = None
+        self._network = network
+        self._hosted = hosted
         self._hosts: set[str] = set()
-        self._has_place = False
+        self._ips: set[str] = set()
+        self._places: list[Rule] = []
         #: Why the check was ended on the way. Nothing was sent to the address that caused it.
         self.stopped: Problem | None = None
 
@@ -196,7 +209,7 @@ class _Gate:
         if not first and (host in self._hosts or url in DEFAULT_CONTROL_URLS):
             # A second try, a redirect within the site, or Helix testing its own network.
             return
-        try:
+        with self._noting():
             if first:
                 self._address = self._keys.address(url)
             blocked_by, result = self._store.look(
@@ -206,7 +219,26 @@ class _Gate:
                 raise opted_out()
             if result is not None:
                 raise _Reused(result)
-            self._count(host, first)
+            self._count(url, first)
+
+    def before_opening_the_file(self, url: str) -> None:
+        """Also for a blocked site, because its owner may want to lift that."""
+        self._count(url, first=True)
+
+    def before_connecting(self, url: str, addresses: tuple[str, ...]) -> None:
+        """Count every server once that one of these connections may go to."""
+        new = [ip for ip in addresses if ip not in self._ips]
+        if not new or _host(url) not in self._hosts:  # the second is Helix testing its own network
+            return
+        with self._noting():
+            self._take(self._keys.servers(new), self._holder)
+            self._ips.update(new)
+
+    @contextmanager
+    def _noting(self) -> Iterator[None]:
+        """Keep the reason, because the engine takes what is raised here for a fault of its own."""
+        try:
+            yield
         except StoreDown as exc:
             log("store_down", reason=str(exc))
             self.stopped = unavailable()
@@ -215,19 +247,26 @@ class _Gate:
             self.stopped = problem
             raise
 
-    def before_opening_the_file(self, url: str) -> None:
-        """Also for a blocked site, because its owner may want to lift that."""
-        self._count(_host(url), first=True)
-
-    def _count(self, host: str, first: bool) -> None:
-        rules = self._keys.target(host, look_up(host))
-        self._take([*self._keys.everyone(), *rules] if first else rules, self._holder)
+    def _count(self, url: str, first: bool) -> None:
+        host = _host(url)
+        rules = [self._keys.host(host)]
+        places: list[Rule] = []
+        if first:
+            sleeping = self._hosted.total_seconds(url) > self._hosted.seconds_in_total
+            places = self._keys.places(self._network, sleeping and self._address is not None)
+            rules = [self._keys.everyone(), *rules, *places]
+        try:
+            self._take(rules, self._holder)
+        except Problem as problem:
+            if problem.code is Code.UNAVAILABLE:  # nobody knows whether it was counted
+                self._places += places
+            raise
         self._hosts.add(host)
-        self._has_place = True
+        self._places += places
 
     def close(self, result: WebResult | None) -> None:
         """Give the place back, and keep the result for the next minute."""
-        if not self._has_place:
+        if not self._places:
             return
         # A fault in Helix and a limit are about now and not about the site.
         worth_keeping = (
@@ -238,7 +277,13 @@ class _Gate:
         )
         keep = (self._address, result) if worth_keeping and self._address else None
         try:
-            self._store.finish(PLACE, self._holder, time.time(), REUSE_SECONDS, keep)
+            self._store.finish(
+                [rule.key for rule in self._places],
+                self._holder,
+                time.time(),
+                REUSE_SECONDS,
+                keep,
+            )
         except StoreDown as exc:
             # The check was counted and is done. The place frees itself after a while.
             log("store_down", reason=str(exc), after_check=True)

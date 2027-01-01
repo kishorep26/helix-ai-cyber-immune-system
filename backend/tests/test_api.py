@@ -166,6 +166,8 @@ def test_about_says_what_is_true(helix: Site, internet: Internet) -> None:
         "server_per_10_minutes": 30,
         "everyone_per_day": 300,
         "at_once": 5,
+        "visitor_at_once": 2,
+        "sleeping_at_once": 2,
         "same_result_for_seconds": 60,
     }
     assert about["region"] is None

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from helix.engine import ErrorKind, Observation
+from helix.engine import ErrorKind, Observation, ascii_name
 from helix.problems import Code, Problem
 
 PATH = "/.well-known/helix.txt"
@@ -56,7 +56,7 @@ def file_address(typed: str) -> tuple[str, str]:
     was typed can change the path, the port or the scheme."""
     text = typed.strip().removesuffix(".")
     try:
-        host = (text if text.isascii() else text.encode("idna").decode("ascii")).lower()
+        host = ascii_name(text).lower() if text.isprintable() else ""
     except ValueError:
         host = ""
     if not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+", host):

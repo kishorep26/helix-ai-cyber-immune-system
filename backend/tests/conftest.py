@@ -5,6 +5,7 @@ import json
 import re
 import socket
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import suppress
 from functools import partial
@@ -71,7 +72,10 @@ class Internet:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, server: LocalServer) -> None:
         self.server = server
         self.names: dict[str, list[str]] = {}
+        #: Answers that change: one for each lookup, and the last one for ever.
+        self.turns: dict[str, list[list[str]]] = {}
         self.lookups: list[str] = []
+        self.connections: list[str] = []
         connect = socket.socket.connect
         real = socket.getaddrinfo
         port = server.server_address[1]
@@ -82,15 +86,15 @@ class Internet:
             self.lookups.append(host)
             if host not in self.names:
                 raise socket.gaierror(socket.EAI_NONAME, "not known")
-            return [
-                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 0))
-                for ip in self.names[host]
-            ]
+            turns = self.turns.get(host, [self.names[host]])
+            ips = turns.pop(0) if len(turns) > 1 else turns[0]
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 0)) for ip in ips]
 
         def open_(sock: socket.socket, to: Any) -> None:
             known = any(to[0] in ips for ips in self.names.values())
             if sock.family != socket.AF_INET or not known:
                 raise ConnectionRefusedError(61, "Connection refused")
+            self.connections.append(to[0])
             connect(sock, ("127.0.0.1", port))
 
         monkeypatch.setattr(socket, "getaddrinfo", get_addresses)
@@ -152,3 +156,18 @@ def store() -> Store:
 @pytest.fixture
 def helix(internet: Internet, store: Store) -> Site:
     return Site(store)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = time.time()
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr(time, "time", clock)
+    return clock

@@ -144,11 +144,17 @@ class Store(ABC):
         )
 
     def finish(
-        self, place: str, holder: str, now: float, keep: float, result: tuple[str, Any] | None
+        self,
+        places: Sequence[str],
+        holder: str,
+        now: float,
+        keep: float,
+        result: tuple[str, Any] | None,
     ) -> None:
-        """End a check in one round trip: give its place back, keep its result under its key."""
+        """End a check in one round trip: give its places back, keep its result under its key."""
         statements: list[Statement] = [
             ("DELETE FROM counter WHERE key = ? AND holder = ?", (place, holder))
+            for place in places
         ]
         if result is not None:
             statements.append(

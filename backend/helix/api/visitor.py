@@ -14,7 +14,9 @@ PLATFORM_HEADER = "x-forwarded-for"
 def visitor_network(request: Request, production: bool) -> str | None:
     """The network a visitor is counted by, or None when it is not known.
 
-    An IPv6 connection usually owns a whole /64, so the last half of the address is left out.
+    Of an IPv6 address only the first 48 bits count. One home or office gets up to that many
+    networks, and a free tunnel does too, so anything narrower would give one person the checks of
+    65,536 visitors. Some phone networks are counted together this way, as they are over IPv4.
     """
     if production:
         # More than one value means that the platform does not do what its documentation says.
@@ -29,6 +31,6 @@ def visitor_network(request: Request, production: bool) -> str | None:
         return None
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is None:
-            return str(ipaddress.ip_network((int(ip), 64), strict=False))
+            return str(ipaddress.ip_network((int(ip), 48), strict=False))
         ip = ip.ipv4_mapped
     return str(ip)

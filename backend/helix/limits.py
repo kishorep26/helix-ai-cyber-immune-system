@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from helix.problems import Code, Problem
@@ -18,6 +19,12 @@ HOST_PER_TEN_MINUTES = 6
 IP_PER_TEN_MINUTES = 30
 EVERYONE_PER_DAY = 300
 AT_ONCE = 5
+#: One visitor can therefore never keep everyone else out.
+VISITOR_AT_ONCE = 2
+#: A check of a sleeping free service may hold its place for two minutes. Three places are always
+#: left to the others, and nobody gets both of these two.
+SLEEPING_AT_ONCE = 2
+VISITOR_SLEEPING_AT_ONCE = 1
 #: The same address within this time gets the earlier result.
 REUSE_SECONDS = 60
 #: A place that was never given back, because its process was ended, is free after this time. It
@@ -25,6 +32,7 @@ REUSE_SECONDS = 60
 PLACE_SECONDS = 180
 
 EVERYONE = "everyone"
+#: All keys that are given back at the end of a check start with this.
 PLACE = "place"
 
 
@@ -45,17 +53,40 @@ class Keys:
             Rule(key, VISITOR_PER_DAY, DAY),
         ]
 
-    def target(self, host: str, ips: list[str]) -> list[Rule]:
-        return [
-            Rule(self._hash("host", host), HOST_PER_TEN_MINUTES, TEN_MINUTES),
-            *(Rule(self._hash("ip", ip), IP_PER_TEN_MINUTES, TEN_MINUTES) for ip in ips),
-        ]
+    def host(self, host: str) -> Rule:
+        return Rule(self._hash("host", host), HOST_PER_TEN_MINUTES, TEN_MINUTES)
 
-    def everyone(self) -> list[Rule]:
-        return [Rule(EVERYONE, EVERYONE_PER_DAY, DAY), Rule(PLACE, AT_ONCE, PLACE_SECONDS)]
+    def servers(self, ips: Iterable[str]) -> list[Rule]:
+        return [Rule(self._hash("ip", ip), IP_PER_TEN_MINUTES, TEN_MINUTES) for ip in ips]
+
+    def everyone(self) -> Rule:
+        return Rule(EVERYONE, EVERYONE_PER_DAY, DAY)
+
+    def places(self, network: str, sleeping: bool) -> list[Rule]:
+        """What a check holds while it runs."""
+        mine = self._hash("place-visitor", network)
+        rules = [Rule(mine, VISITOR_AT_ONCE, PLACE_SECONDS), Rule(PLACE, AT_ONCE, PLACE_SECONDS)]
+        if sleeping:
+            mine = self._hash("place-sleeping-visitor", network)
+            rules += [
+                Rule(mine, VISITOR_SLEEPING_AT_ONCE, PLACE_SECONDS),
+                Rule(f"{PLACE}-sleeping", SLEEPING_AT_ONCE, PLACE_SECONDS),
+            ]
+        return rules
 
     def address(self, url: str) -> str:
         return self._hash("address", url)
+
+
+_BUSY = {
+    PLACE: "Helix is busy with other checks. Try again shortly.",
+    "place-visitor": f"{VISITOR_AT_ONCE} checks from your network are still running. "
+    "Try again when one has ended.",
+    "place-sleeping": "Helix is already waiting for other free services on Render to wake up, "
+    "which can take two minutes each. Other sites can be checked meanwhile.",
+    "place-sleeping-visitor": "Helix is still waiting for another service on Render that was "
+    "asked for from your network. That can take two minutes.",
+}
 
 
 def refusal(rules: list[Rule], taken: Taken, now: float) -> Problem:
@@ -65,11 +96,12 @@ def refusal(rules: list[Rule], taken: Taken, now: float) -> Problem:
         for rule, use in zip(rules, taken.usage, strict=True)
         if use.used >= rule.most and use.oldest is not None
     ]
-    others = [wait for wait in waits if wait[1].key != PLACE]
+    others = [wait for wait in waits if not wait[1].key.startswith(PLACE)]
     if not others:
+        held = waits[0][1].key if waits else PLACE
         # Checks usually take a second or two, so the end of the lease would be far too late.
         # It also covers a limit that became free between the decision and the count.
-        return Problem(Code.BUSY, "Helix is busy with other checks. Try again shortly.", now + 10)
+        return Problem(Code.BUSY, _BUSY[held.partition(":")[0]], now + 10)
     at, rule = max(others, key=lambda wait: wait[0])
     if rule.key == EVERYONE:
         return Problem(

@@ -25,6 +25,15 @@ _YES_NO = {"true": True, "yes": True, "on": True, "1": True} | {
 _PLATFORM_HOSTS = ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL")
 
 
+def _all_deployments(url: str) -> list[str]:
+    """Every deployment of a project keeps an address of its own, and so does each branch. The
+    platform names only those of this deployment, but all are made alike:
+    https://vercel.com/docs/deployments/generated-urls
+    """
+    parts = re.fullmatch(r"(.+?)-[a-z0-9]{9}-(.+\.vercel\.app)", url)
+    return [f"{parts[1]}-*-{parts[2]}", f"{parts[1]}-{parts[2]}"] if parts else []
+
+
 class SettingsError(Exception):
     """Helix must not start like this."""
 
@@ -75,6 +84,7 @@ class Settings:
         if not all(re.fullmatch(r"[a-z0-9.-]+", host) for host in hosts):
             wrong.append("HELIX_OWN_HOSTS must be host names separated by commas")
         hosts += [get(name).lower() for name in _PLATFORM_HOSTS if get(name)]
+        hosts += _all_deployments(get("VERCEL_URL").lower())
         try:
             Hosted(contact=contact, own_hosts=tuple(hosts))
         except ValueError:

@@ -15,23 +15,8 @@ from helix import checks
 from helix.engine import DEFAULT_CONTROL_URLS, Hosted
 from helix.limits import PLACE_SECONDS
 from helix.store import SqliteStore, StopGapStore, Store, StoreDown
-from tests.conftest import CONTACT, SALT, Internet, Site
+from tests.conftest import CONTACT, SALT, Clock, Internet, Site
 from tests.test_api import error
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = time.time()
-
-    def __call__(self) -> float:
-        return self.now
-
-
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
-    clock = Clock()
-    monkeypatch.setattr(time, "time", clock)
-    return clock
 
 
 def someone(number: int) -> str:
@@ -85,7 +70,8 @@ def test_a_refused_address_counts_too(helix: Site, internet: Internet) -> None:
     ("one", "other", "same"),
     [
         ("2a02:6b8:1:2::1", "2a02:6b8:1:2:ffff::9", True),  # one connection owns all of these
-        ("2a02:6b8:1:2::1", "2a02:6b8:1:3::1", False),
+        ("2a02:6b8:1:2::1", "2a02:6b8:1:3::1", True),  # and can have all of these for nothing
+        ("2a02:6b8:1:2::1", "2a02:6b8:2:2::1", False),
         ("81.2.69.160", "::ffff:81.2.69.160", True),
         ("81.2.69.160", "81.2.69.161", False),
     ],
@@ -200,7 +186,7 @@ def test_a_lost_place_frees_itself(
     clock.now += PLACE_SECONDS + 1
     assert helix.check(address(internet, 5), someone(5)).status_code == 200
     longest = Hosted(contact=CONTACT).wake_seconds_in_total
-    assert longest + 6 * checks.LOOKUP_SECONDS < PLACE_SECONDS
+    assert longest + 30 < PLACE_SECONDS
 
 
 class Spoiled(StopGapStore):
@@ -217,23 +203,23 @@ class Spoiled(StopGapStore):
         return super()._run(statements)
 
 
-@pytest.mark.parametrize("good", [0, 1, 2])
+@pytest.mark.parametrize("good", [0, 1, 2, 3])
 def test_counters_that_fail_on_the_way_refuse_the_check(internet: Internet, good: int) -> None:
     helix = Site(Spoiled(good))
     error(helix.check(internet.site("shop.example/")), 503, "unavailable")
     assert internet.server.requests == []
 
 
-@pytest.mark.parametrize("good", [3, 4])
+@pytest.mark.parametrize("good", [4, 5, 6])
 def test_counters_that_fail_at_a_redirect_end_the_check(internet: Internet, good: int) -> None:
-    internet.site("other.example/")
+    internet.site("other.example/", ips=("93.184.8.8",))
     site = internet.site("shop.example/", 302, {"Location": "http://other.example/"})
     error(Site(Spoiled(good)).check(site), 503, "unavailable")
     assert [host for host, _, _ in internet.server.requests] == ["shop.example"]
 
 
 def test_a_result_is_not_lost_when_the_counters_fail_after_the_check(internet: Internet) -> None:
-    response = Site(Spoiled(3)).check(internet.site("shop.example/"))
+    response = Site(Spoiled(4)).check(internet.site("shop.example/"))
     assert response.json()["result"]["verdict"] == "working"
 
 
@@ -306,6 +292,7 @@ def all_at_once(two: list[Site], asked: list[tuple[str, str]]) -> Counter[str]:
 def no_places(monkeypatch: pytest.MonkeyPatch) -> None:
     """Room for all, so that the other limits are what decides."""
     monkeypatch.setattr("helix.limits.AT_ONCE", 1000)
+    monkeypatch.setattr("helix.limits.VISITOR_AT_ONCE", 1000)
 
 
 @pytest.mark.usefixtures("no_places")

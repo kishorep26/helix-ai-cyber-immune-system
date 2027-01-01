@@ -72,7 +72,9 @@ def create_app(settings: Settings, store: Store | None = None) -> FastAPI:
     hosted = Hosted(contact=settings.contact, own_hosts=settings.own_hosts)
     checker = Checker(store, hosted, settings.salt)
     health = _Health(store)
-    app = FastAPI(title="Helix", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(
+        title="Helix", docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
+    )
     log("start", store=settings.store, production=settings.production, paused=settings.paused)
 
     @app.middleware("http")
@@ -166,6 +168,8 @@ def create_app(settings: Settings, store: Store | None = None) -> FastAPI:
             "server_per_10_minutes": limits.IP_PER_TEN_MINUTES,
             "everyone_per_day": limits.EVERYONE_PER_DAY,
             "at_once": limits.AT_ONCE,
+            "visitor_at_once": limits.VISITOR_AT_ONCE,
+            "sleeping_at_once": limits.SLEEPING_AT_ONCE,
             "same_result_for_seconds": limits.REUSE_SECONDS,
         },
         "seconds": {
@@ -180,6 +184,8 @@ def create_app(settings: Settings, store: Store | None = None) -> FastAPI:
             "stay_away_line": opt_out.OUT,
             "come_back_line": opt_out.IN,
             "rule": opt_out.RULE,
+            # False with the stop-gap store, which forgets them when the service restarts.
+            "lasting": store.lasting,
         },
     }
 

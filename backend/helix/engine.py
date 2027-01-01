@@ -17,7 +17,7 @@ if find_spec("helix_watcher") is None:
 
 from helix_watcher import __version__ as ENGINE_VERSION
 from helix_watcher.config import DEFAULT_CONTROL_URLS, Check
-from helix_watcher.guard import Hosted, is_public
+from helix_watcher.guard import Hosted, ascii_name
 from helix_watcher.probe import ErrorKind, Observation, probe
 from helix_watcher.redact import redact
 from helix_watcher.web import WebResult, check_address
@@ -30,8 +30,8 @@ __all__ = [
     "Hosted",
     "Observation",
     "WebResult",
+    "ascii_name",
     "check_address",
-    "is_public",
     "probe",
     "redact",
     "user_agent",

@@ -77,17 +77,17 @@ def test_only_the_own_place_is_given_back(store: Store) -> None:
     rule = [Rule("place", 2, 180)]
     store.take(rule, NOW, "one")
     store.take(rule, NOW, "two")
-    store.finish("place", "nobody", NOW, 60, None)
+    store.finish(["place"], "nobody", NOW, 60, None)
     assert not store.take(rule, NOW, "three").granted
-    store.finish("place", "one", NOW, 60, None)
+    store.finish(["place"], "one", NOW, 60, None)
     assert store.take(rule, NOW, "three").granted
     assert not store.take(rule, NOW, "four").granted
 
 
 def test_a_result_is_remembered_for_as_long_as_asked(store: Store) -> None:
     result = {"summary": "é <b> ' \" \u2028", "status": None, "tries": 1, "timings": {"a": 1.5}}
-    store.finish("place", "-", NOW - 5, 60, ("x", {"old": True}))
-    store.finish("place", "-", NOW, 60, ("x", result))
+    store.finish(["place"], "-", NOW - 5, 60, ("x", {"old": True}))
+    store.finish(["place"], "-", NOW, 60, ("x", result))
     assert store.look("h", "x", NOW - 60)[1] == result
     assert store.look("h", "x", NOW)[1] is None
     assert store.look("h", "y", NOW - 60)[1] is None
@@ -113,7 +113,7 @@ def test_old_rows_are_deleted(store: Store) -> None:
     rule = [Rule("a", 9, KEEP_SECONDS * 2)]
     store.take(rule, NOW)
     store.take(rule, NOW + 10)
-    store.finish("place", "-", NOW, 60, ("x", {}))
+    store.finish(["place"], "-", NOW, 60, ("x", {}))
     store.sweep(NOW + KEEP_SECONDS, keep=60)
     assert store.take(rule, NOW + KEEP_SECONDS).usage[0].used == 2
     assert store.look("h", "x", 0)[1] is None
