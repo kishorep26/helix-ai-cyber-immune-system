@@ -121,3 +121,17 @@ def test_more_hostile_text_does_not_stall(unit: str) -> None:
     start = time.monotonic()
     redact(unit * (64 * 1024 // len(unit)))
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Each more tag used to multiply the work by 20, and six tags took 10 seconds.
+        "token" + "<aaaaaaaaaaaaaaaaaaaaaaaa>" * 6,
+        "token" + "<aaaaaaaaaaaaaaaaaaaaaaaa>" * 600,
+    ],
+)
+def test_no_short_text_keeps_the_processor_busy(text: str) -> None:
+    start = time.process_time()
+    redact(text)
+    assert time.process_time() - start < 0.3
