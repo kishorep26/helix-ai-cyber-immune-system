@@ -130,14 +130,23 @@ class Watching:
         change = what_changed(due, seen, secrets.token_hex(8))
         silent = kept_silent(seen)
         first = outcome(due, seen, change, (), now, silent=silent, robots_at=now)
-        added = _or_problem(lambda: self._watches.add(due, _hash(token), self._most, now, first))
-        if not added:  # somebody else took the last place in the meantime
+        try:
+            added = _or_problem(
+                lambda: self._watches.add(due, _hash(token), self._most, now, first)
+            )
+            watch = self._read(due.id) if added else None
+        except Problem:
+            # Perhaps it is there, but its token would never reach anybody.
+            with suppress(StoreDown):
+                self._watches.delete(due.id)
+            raise
+        if watch is None:  # somebody else took the last place in the meantime
             with suppress(StoreDown):
                 self._store.finish([rule.key], place, now, limits.REUSE_SECONDS, None)
             self._refuse_if_full(host)
             raise no_luck()
         log("watch_started", host=redact(host))
-        return {"token": token, "watch": self._read(due.id)}
+        return {"token": token, "watch": watch}
 
     def _refuse_if_full(self, host: str) -> None:
         all_, here = _or_problem(lambda: self._watches.room(host, time.time()))
@@ -187,7 +196,17 @@ class Watching:
         """A new token, in the answer this once. The old one stops working at the same moment."""
         self._find(token)
         new = secrets.token_hex(32)
-        if not _or_problem(lambda: self._watches.replace_token(_hash(token or ""), _hash(new))):
+
+        def replace() -> bool:
+            try:
+                return self._watches.replace_token(_hash(token or ""), _hash(new))
+            except StoreDown:
+                # Perhaps only the answer got lost. Then the new token is the only one that works.
+                if self._watches.find(_hash(new)) is None:
+                    raise
+                return True
+
+        if not _or_problem(replace):
             raise _not_valid()
         return {"token": new}
 
@@ -242,7 +261,8 @@ class Watching:
                 f"A watch can have {limits.CHANNELS_PER_WATCH} channels. Remove one first.",
             )
         try:
-            self._send_code(kind, secret, digits, network)
+            self._count_code(secret, network)
+            self._send_code(kind, secret, digits)
         except Problem:
             with suppress(StoreDown):
                 self._watches.delete_channel(channel, watch)
@@ -261,11 +281,12 @@ class Watching:
         secret = self._box.unlock(found[1]) if found else None
         if found is None or secret is None:
             raise _no_channel()
+        self._count_code(secret, network)  # first, because a refusal must not end the old code
         digits = _new_code()
         code_hash = self._keys.code(channel, digits)
         if not _or_problem(lambda: self._watches.new_code(channel, code_hash, time.time())):
             raise _no_channel()
-        self._send_code(found[0], secret, digits, network)
+        self._send_code(found[0], secret, digits)
         return {"code_valid_seconds": CODE_SECONDS}
 
     def confirm(self, token: str | None, channel: str, typed: str) -> dict[str, Any]:
@@ -298,12 +319,14 @@ class Watching:
             raise _no_channel()
         return {"watch": self._read(watch)}
 
-    def _send_code(self, kind: str, secret: str, digits: str, network: str) -> None:
+    def _count_code(self, secret: str, network: str) -> None:
         self._count(
             self._keys.codes(network, secret),
             Code.CODE_LIMIT,
             "Too many codes were sent in the last 24 hours. Try again later.",
         )
+
+    def _send_code(self, kind: str, secret: str, digits: str) -> None:
         result = send(kind, secret, messages.code(digits), self._user_agent, self._connect)
         log("code", kind=kind, outcome=result.value)
         if result is Outcome.GONE:
