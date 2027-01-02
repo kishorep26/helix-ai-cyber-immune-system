@@ -3,7 +3,8 @@
 Paste a web address. Helix says whether the site is broken, why, and how it knows: the evidence,
 the time each step took, and the step that failed.
 
-- **On the web:** <https://helix-tau-taupe.vercel.app>. It checks a site once. No account.
+- **On the web:** <https://helix-tau-taupe.vercel.app>. It checks a site once, or
+  [keeps watching it](#watch-a-site) and sends you a message when it breaks. No account.
 - **In your own repository:** a GitHub Action that checks your sites on a timer and keeps one issue
   per outage. [Set it up in five minutes](#set-it-up-in-five-minutes).
 - **On your own computer:** the command `helix check`, also for sites inside your own network.
@@ -28,7 +29,8 @@ The website gives one of four verdicts:
 - **Working.** The site answered with a status from 200 to 299.
 - **Broken.** It failed twice, a few seconds apart. One bad moment is not an outage.
 - **Could not check.** Helix cannot tell. For example, a firewall or a login turned it away, or the
-  site took the request and stayed silent, as a sleeping free app does.
+  site took the request and stayed silent, as a sleeping free app does. A watch can find out more:
+  see [what counts as broken](#what-counts-as-broken).
 - **Not allowed.** Helix has [a rule against this address](#what-helix-refuses-to-check-and-why).
 
 When no complete answer comes, Helix also asks a small page at Google or Cloudflare. If neither
@@ -55,8 +57,108 @@ to test them are in [`watcher/tests/fixtures/`](watcher/tests/fixtures).
   the same from outside. Helix then says "not known" and lists what it saw. A health page that names
   the broken part fixes that, such as `{"status": "degraded", "checks": {"database": false}}`.
 - **Whether the page is right.** A page can load with the wrong words on it. In your own repository
-  you can add `expect_text` or `expect_json`. The website has no such setting.
+  you can add `expect_text` or `expect_json`. The website has no such setting, also not for a watch.
 - **What visitors elsewhere see.** Helix looks from one place, without signing in.
+
+## Watch a site
+
+A watch checks one address about every half hour. It tells you when the site breaks, when the cause
+changes, and when the site works again.
+
+1. Open [the page for a new watch](https://helix-tau-taupe.vercel.app/watch), or check a site and
+   press **Watch this site** below the result. Helix checks the address once before it starts.
+2. Save the private link.
+3. Choose ntfy, Discord or Slack, and type the code that Helix sends there. You can also do this
+   later, but until then you hear nothing.
+
+### The two links
+
+| Link | What it is for |
+|---|---|
+| Private, `/manage#…` | See the evidence, add and remove alerts, pause, renew and delete. Whoever has it can do all of that |
+| Public, `/status/…` | The name of the site, its state, the times of recent checks, the last 90 days and the incidents. Each incident has a page of its own |
+
+**A lost private link cannot be recovered.** Helix keeps only a hash of the key in it, and there is no
+account or email to ask for a new one. Without the link nobody can change the watch. It runs until it
+ends by itself. If the link got into the wrong hands, replace it on the private page: the old one
+stops working at once.
+
+The public page shows no evidence, no path of the address and nothing about alerts. Search engines
+are asked not to list it.
+
+### How often it looks
+
+A schedule starts a round of checks every 30 minutes. The host may start a round up to 15 minutes
+late, so two checks are usually 15 to 45 minutes apart. Helix can miss a short failure in between,
+and the times of an incident are the times when Helix looked. If there was no check for an hour, the
+page says "No data" and does not repeat the last result.
+
+### What counts as broken
+
+- **A failure must repeat.** As in a single check, Helix tries again 3 seconds after a failure. If
+  both tries fail, it opens an incident and sends an alert.
+- **Silence needs two rounds.** A site that takes the request and never answers may only be asleep. In
+  the first round it counts as "could not check". In the next round it gets one try of up to 90
+  seconds. If it answers, it works, and the private page says that it was slow to start. If it stays
+  silent, it is broken. Names on onrender.com get the long wait in every check, so there one check is
+  enough.
+- **Two good answers in a row,** in the same round, close an incident.
+- **"Could not check" opens and closes nothing.**
+
+Each cause is told once in an incident. If the site goes back to an earlier cause, no new message
+comes.
+
+### Alerts
+
+A watch can have 3 channels:
+
+- **ntfy:** Helix makes up a topic that cannot be guessed, and shows it once. Subscribe to it in the
+  app. Whoever knows the topic can read the alerts.
+- **Discord and Slack:** make a webhook there and paste its address.
+
+Helix sends a code of 6 digits to each new channel. It works for 15 minutes and 5 tries. No alert goes
+to a channel before its code was typed, so nobody can send alerts to a stranger.
+
+- Alerts go out at the end of a round. If a service does not take one, Helix tries again in later
+  rounds, 8 times in all, and then drops it. The private page shows when a message did not get
+  through.
+- If Discord or Slack says that a webhook is gone, Helix switches the channel off. Add a new one.
+- A channel that you add while the site is broken hears only about the next change.
+- In rare cases an alert comes twice, when a round was cut off just after sending it.
+
+### Pause, end and renewal
+
+- **Pause** stops the checks and the alerts until you resume. Alerts that were not sent yet are
+  dropped. A paused watch keeps its place, and it still ends on the same day.
+- **A watch ends after 90 days.** In the last week a reminder goes to your confirmed channels, unless
+  the watch is paused. Renewing starts the 90 days again. An ended watch can be renewed for 30 more
+  days, if there is a free place. Then it is deleted.
+- **Places are limited.** Helix watches 25 sites at a time, unless whoever runs it sets another number.
+  When all places are taken, a new watch takes the place of one without a confirmed channel: the one
+  that was started or renewed the longest time ago, but never one from the last 7 days. So confirm a
+  channel, and the watch keeps its place. If no watch has to give way, Helix says that it is full.
+
+### robots.txt
+
+Helix reads the `robots.txt` of a site when a watch starts, and again in the first round after 24
+hours. Only a group that names `helix-watcher` counts:
+
+```
+User-agent: helix-watcher
+Disallow: /
+```
+
+If that forbids the page, the watch does not start, or it ends with a last message. Rules for all
+robots (`User-agent: *`) do not count, because Helix opens one page that somebody asked for and
+follows no links in it. Only the first 16 KB of the file are read, and a file that cannot be read
+counts as no rule. A single check does not read it.
+
+### Delete a watch
+
+Press **Delete everything now** on the private page. It removes the address, the results, the
+incidents, the channels and both links at once. The public page can stay in a cache for 30 more
+seconds. Messages that were already sent stay in ntfy, Discord or Slack.
+[What the website keeps](#what-the-website-keeps) lists the little that remains.
 
 ## Set it up in five minutes
 
@@ -181,13 +283,17 @@ opt-out
 
 Then enter the name of the site on [About the checks](https://helix-tau-taupe.vercel.app/about-checks#opt-out).
 Helix reads the file, and from then on refuses every check of that name and of all names below it.
+Watches of these names end at the next round, and their public pages no longer show any history. A
+paused watch is not checked anyway, and it cannot be resumed.
 
 - The file is the proof that you own the site. So Helix asks for it over https on that exact name,
   and does not follow redirects.
 - To let Helix visit again, change the line to `opt-in` and have the file read once more.
 - Helix reads the file only when somebody asks it to. Reading it counts as one check.
-- Where the list is kept depends on how the service is deployed. With the stop-gap store it can be
-  lost in a restart. `/api/about` and the page say whether it lasts.
+- The list lasts when it is kept in a database, which watching needs anyway. Somebody who runs the
+  website with the stop-gap store in memory can lose it in a restart. `/api/about` and the page say
+  which it is.
+- To stop only watches, and not single checks, a rule in [`robots.txt`](#robotstxt) is enough.
 - This is for the website. Somebody who runs Helix themselves chooses the sites in their own
   `helix.yml`, and that does not read the file.
 
@@ -213,6 +319,22 @@ the two. They are set in [`limits.py`](backend/helix/limits.py),
 | Redirects | 5 |
 | Read from a page | the first 256 KB |
 
+For watching:
+
+| What | Limit |
+|---|---|
+| Live watches, for everyone together | 25, set by `HELIX_MAX_WATCHES` |
+| Live watches of one site | 3 |
+| New watches of one visitor | 3 in 24 hours |
+| Channels of one watch | 3 |
+| Messages with a code | 10 for one visitor, 6 for one channel and 100 for everyone, in 24 hours |
+| Checks at the same time in one round | 10, at most 2 of them long waits for a silent site |
+| One round | starts no check after 120 seconds and stops at 240. What is left stays due |
+
+Starting a watch counts as one of the visitor's checks. For the site it counts twice, once for the page
+and once for `robots.txt`. The checks of a running watch do not count against the limits for single
+checks.
+
 A visitor is an IPv4 address or an IPv6 `/48` network, so people on the same network count together.
 A refused address counts as one of the visitor's checks too. If Helix cannot read or write its
 counters, it makes no check at all.
@@ -237,34 +359,74 @@ stranger could use Helix to reach into the network it runs in, or to bother some
 | Helix's own addresses | A check would start checks without end |
 | Sites that opted out | Their owners said no |
 
+For a watch there are two more, because Helix has to store its address:
+
+| Refused | Why |
+|---|---|
+| Addresses with a question mark and something after it, or with a part that looks like a key | They may hold a secret |
+| Pages that a rule for `helix-watcher` in [`robots.txt`](#robotstxt) forbids | The site said no |
+
 Each rule is applied to the address that was typed and again to every redirect. Helix looks a name up
 once, checks all the addresses it gets, and connects only to those. A name server that changes its
-answer in between gains nothing. The rules are in [`guard.py`](watcher/helix_watcher/guard.py), and
-the attempts to get around them are in
+answer in between gains nothing. In a watch the rules apply again in every round. They are in
+[`guard.py`](watcher/helix_watcher/guard.py), and the attempts to get around them are in
 [`test_guard.py`](watcher/tests/test_guard.py), [`test_hosted.py`](watcher/tests/test_hosted.py) and
 [`test_hostile.py`](watcher/tests/test_hostile.py).
+
+Alerts go to three fixed hosts only: `ntfy.sh`, `discord.com` and `hooks.slack.com`. Helix never calls
+an address that somebody pasted. It takes the id and the token out of a webhook and builds the request
+itself, in [`channels.py`](backend/helix/channels.py).
 
 Helix also cannot check a site that only has an IPv6 address. It then says "could not check".
 
 ## What the website keeps
 
+For single checks:
+
 - A result, for 60 seconds, to answer the same question again.
 - Counts for the limits. Visitors, sites and servers are stored as salted hashes. Rows older than 48
   hours are deleted at the next check.
 - The names of sites that opted out.
-- One log line per check, with the name of the site, the outcome and the time it took. It does not
-  say who asked.
+
+For a watch:
+
+| What | How long |
+|---|---|
+| The address, the last result with its evidence, and the settings | until the watch is deleted |
+| The result and the times of each check, and the counts for each day | 90 days |
+| Incidents with their causes and evidence | a year after they closed |
+| Channels: the ntfy topic, or the id and token of a webhook, encrypted | until you remove them |
+| A channel whose code was never typed | about an hour after the code ran out |
+| Alerts that wait to be sent | until they are sent or dropped |
+
+All of this goes at once when you delete the watch, and otherwise 30 days after the watch ends. Helix
+also notes when each round ran, for 30 days.
+
+The service log has one line per check, with the name of the site, the outcome and, for a single
+check, the time it took. Starting or deleting a watch, reading `robots.txt` or an opt-out file, and
+each message leave a line too. The log does not say who asked. Deleting a watch does not remove its
+lines from the host's log.
+
+Never stored:
+
+- The private link. Helix keeps a hash of its key.
+- The code for a channel. Helix keeps a salted hash until it is used.
+- A webhook or a topic in readable form.
+- Who started a watch. The count for the limit is a salted hash, and it does not name the watch.
+- The page itself, apart from the few words that a result quotes as evidence.
 
 ## How it is built
 
 ```
-browser -> frontend/  Next.js pages: /, /about-checks, and the error pages
+browser -> frontend/  Next.js pages: /, /watch, /manage, /status/..., /about-checks
               |
               | /api/*
               v
-           backend/   FastAPI: limits, opt-outs, one shape for every error
-              |  \
-              |   +-> SQLite file, memory, or Turso: counters, opt-outs, recent results
+           backend/   FastAPI: limits, opt-outs, watches, rounds, alerts
+              |  \  ^
+              |   \  +-- POST /api/tick from a Vercel Schedule, every 30 minutes
+              |    +---> Turso or a SQLite file: counters, opt-outs, watches, incidents
+              |    +---> ntfy, Discord, Slack
               v
            watcher/   the engine: guard, probe, rules for causes, wording
               ^
@@ -274,9 +436,13 @@ browser -> frontend/  Next.js pages: /, /about-checks, and the error pages
 
 - **`watcher/`** is the Python package `helix_watcher`. Its only dependency is PyYAML. It speaks HTTP
   on plain sockets, because it has to know which step failed and hold all steps to one deadline.
-- **`backend/`** never decides what is broken. It counts first, then lets the engine look. Each limit
-  is decided in one SQL statement, so two requests at the same moment cannot both take the last
-  place.
+- **`backend/`** counts first, then lets the engine look. Each limit is decided in one SQL statement,
+  so two requests at the same moment cannot both take the last place. The verdict comes from the
+  engine, with one exception: a watch remembers silence from one round to the next.
+- **A round** ([`tick.py`](backend/helix/tick.py)) may be cut off, started twice, or run next to
+  another one. So it takes a lease on each watch before it checks it, and it writes the result, the
+  incident and the waiting alerts in one transaction. Alerts are sent afterwards. What a lost round
+  leaves behind, a later one picks up.
 - **`frontend/`** writes everything that comes from a checked site as text, never as markup.
 
 | Route | What it does |
@@ -284,10 +450,20 @@ browser -> frontend/  Next.js pages: /, /about-checks, and the error pages
 | `POST /api/check` | Checks `{"address": "..."}` |
 | `POST /api/opt-out` | Reads the opt-out file of `{"host": "..."}` |
 | `GET /api/about` | The limits, the User-Agent and the opt-out rule |
-| `GET /api/health` | Whether the counters can be read and written |
+| `GET /api/health` | Whether the database can be read and written, and whether the rounds still come |
+| `POST /api/watches` | Starts a watch of `{"address": "..."}`. The key of the private link is in this answer and never again |
+| `GET`, `DELETE /api/watch` | Reads or deletes a watch |
+| `POST /api/watch/renew`, `/pause`, `/resume`, `/token` | Renews, pauses or resumes it, or replaces the private link |
+| `POST /api/watch/channels` | Adds a channel and sends a code to it |
+| `POST /api/watch/channels/<id>/code`, `/confirm` | Sends a new code, or takes the one that was typed |
+| `DELETE /api/watch/channels/<id>` | Removes a channel |
+| `GET /api/status/<id>` | What the public page shows |
+| `POST /api/tick` | One round of checks. Only for the timer, which sends `CRON_SECRET` |
 
-The two `POST` routes need the header `X-Helix-Client`, with any value. It is not a login. It stops
-other websites from spending a visitor's checks.
+`/api/check`, `/api/opt-out` and `/api/watches` need the header `X-Helix-Client`, with any value. It is
+not a login. It stops other websites from spending a visitor's checks. Everything below `/api/watch`
+needs the key of the private link in the header `X-Helix-Token`, so that it never stands in an address
+or a log.
 
 ## Run and test it locally
 
@@ -319,6 +495,27 @@ environment, and no file is loaded by itself.
 curl -s localhost:8000/api/check -H 'X-Helix-Client: me' -d '{"address": "example.com"}'
 ```
 
+Watching is off unless you switch it on. This starts the server with it, and with a key and secrets
+that last until you close the terminal:
+
+```bash
+export HELIX_ENV=local HELIX_WATCHING=true
+export HELIX_SALT=$(openssl rand -hex 32) CRON_SECRET=$(openssl rand -hex 32)
+export HELIX_CHANNEL_KEY=$(python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())")
+echo "export CRON_SECRET=$CRON_SECRET"   # run this line in the other terminal too
+uv run --all-extras --with uvicorn uvicorn helix.api.asgi:app --port 8000
+```
+
+Nothing calls `/api/tick` on your computer, so start each round yourself. Every round needs a new
+`ce-id`, and a watch is checked again 12 minutes after its last check at the earliest:
+
+```bash
+curl -s -X POST localhost:8000/api/tick -H "Authorization: Bearer $CRON_SECRET" -H "ce-id: $(date +%s)"
+```
+
+Alerts and codes from your computer really go to ntfy, Discord or Slack. The tests use stand-ins on
+your own machine instead, also for the checked sites and for Turso.
+
 ### The pages
 
 ```bash
@@ -341,13 +538,12 @@ Helix runs on Vercel as one project with two services, described in [`vercel.jso
 
 ## Not built yet
 
-- Watching a site from the website, with alerts by ntfy, Discord or Slack and a public status page.
-  The server side is written and [switched off](docs/deploy.md#watching), and the pages are missing.
-  Until then the website checks once, and only the Action checks on a timer. It opens GitHub issues,
-  and GitHub sends its own notifications about those.
 - Alerts by browser push.
 - A warning before a certificate expires. Helix names an expired one, and the result shows the date
   of a valid one.
+- A report on the security headers of a site.
+- Proof of ownership. Anyone can watch any public site. Its owner can
+  [say no](#ask-helix-to-stay-away), but cannot claim the site or its status page.
 
 ## The earlier Helix
 

@@ -30,11 +30,11 @@ start, and its error names the variable without repeating the value.
 | `HELIX_ENV` | `production` | `local` asks for the local rules, with a default for everything. Ignored on Vercel. |
 | `HELIX_SQLITE_PATH` | | File for `sqlite`. Locally a file in the temporary folder. |
 
-For watching, which is off unless it is switched on:
+For watching, which is off unless `HELIX_WATCHING` is `true`:
 
 | Variable | Production | Meaning |
 |---|---|---|
-| `HELIX_WATCHING` | `false` | `true` switches watching on. It needs `HELIX_STORE=turso`, or `sqlite` on your own computer, and refuses `memory`. |
+| `HELIX_WATCHING` | `true` | Switches watching on. Without it watching is off. It needs `HELIX_STORE=turso`, or `sqlite` on your own computer, and refuses `memory`. |
 | `CRON_SECRET` | required for watching, secret | At least 32 random characters. Vercel sends it with every run of the schedule, and `/api/tick` refuses everybody else. |
 | `HELIX_CHANNEL_KEY` | required for watching, secret | Encrypts where alerts go. Make one with the command below. To change it, put the new key in front of the old one, separated by a comma. A channel whose key is gone is turned off. |
 | `HELIX_MAX_WATCHES` | `25` | How many watches can be live at once, from 0 to 500. `0` takes no new ones and keeps the others. |
@@ -78,23 +78,35 @@ no `CRON_SECRET` yet, which Vercel then lists as a failed run. Each run still st
   ends with one last alert.
 - `/api/health` answers 503 with `watching_late` when no round has finished for 75 minutes and there
   is a live watch that its visitor has not paused.
-- `HELIX_PAUSED=true` is for all of Helix, unlike the pause of a single watch. It stops checks and alerts. Visitors can still look at their watches and delete
-  them. `HELIX_WATCHING=false` closes those pages too, and then **nothing deletes old rows**. To end
-  watching for good, empty the tables in the database.
+- `HELIX_PAUSED=true` is for all of Helix, unlike the pause of a single watch. It stops checks and
+  alerts. Visitors can still look at their watches, renew them and delete them.
+  `HELIX_WATCHING=false` closes those pages too. Old rows of watches are deleted at the end of a
+  round, so in both cases **nothing deletes them**. To end watching for good, empty the tables in the
+  database.
 - A new `HELIX_SALT` makes codes that are on their way useless. Watches and channels stay.
 
 ### Before watching faces the public
 
-- Everything under [Before it faces the public](#before-it-faces-the-public), with the firewall rule
-  on all of `/api/`. Looking up a wrong link costs a question to the database.
+Set up, before the deployment that switches watching on:
+
+- `HELIX_STORE=turso`, with its address and token. In production watching does not start with another
+  store.
 - `CRON_SECRET` is set **before** the deployment that has the schedule. Otherwise the runs come
   without it.
-- One run has ended with `{"status": "done"}`, and `/api/health` is fine an hour later.
-- A page of your own, broken on purpose, has sent an alert to a phone through each kind of channel,
-  and another one when it worked again.
-- The Usage page on Vercel shows how much processor time is left for all projects together. Look
-  again after a week before you raise `HELIX_MAX_WATCHES`.
-- The pages say that Helix looks about every half hour and from one place, and what it keeps.
+- `HELIX_CHANNEL_KEY` is set, and a copy is kept in a safe place. Without it every channel is lost.
+- One firewall rule limits how often one address may call **all of `/api/`**. Looking up a wrong link
+  costs a question to the database, and nothing in the code limits that.
+- *Enable access to System Environment Variables* is ticked. Without it Helix does not know all of
+  its own names.
+
+Seen with your own eyes, after that deployment:
+
+- One real round on Vercel has ended with `{"status": "done"}`, and `/api/health` is fine an hour
+  later.
+- A page of your own, broken on purpose, has sent one real alert through each of ntfy, Discord and
+  Slack, and another one when it worked again.
+- After a week, the Usage page on Vercel shows how much processor time is left for all projects
+  together. Read it before you raise `HELIX_MAX_WATCHES`.
 
 ## Working on the API
 
