@@ -348,3 +348,18 @@ def test_keys_are_not_the_things_they_count(helix: Site, internet: Internet, sto
     keys = [str(row[0]) for row in store._run([("SELECT DISTINCT key FROM counter", ())])[0]]
     assert sorted(key.partition(":")[0] for key in keys) == ["everyone", "host", "ip", "visitor"]
     assert not any(SALT in k or someone(1) in k or "shop" in k or "93.184" in k for k in keys)
+
+
+def test_at_once_a_visitor_gets_2_places(two: list[Site], internet: Internet) -> None:
+    internet.server.go_on.clear()
+    asked = [(address(internet, n), someone(1)) for n in range(8)]
+
+    def let_go() -> None:
+        for _ in range(2):
+            internet.server.arrived.acquire(timeout=5)
+        time.sleep(0.5)  # a third would have arrived by now
+        internet.server.go_on.set()
+
+    threading.Thread(target=let_go).start()
+    assert all_at_once(two, asked) == {"ok": 2, "busy": 6}
+    assert len(internet.server.requests) == 2
