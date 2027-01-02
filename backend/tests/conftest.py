@@ -6,19 +6,27 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import suppress
+from datetime import datetime
 from functools import partial
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi.testclient import TestClient
+from helix_watcher import probe as engine_probe
 
 from helix import engine
 from helix.api import main
 from helix.api.main import CLIENT_HEADER, create_app
 from helix.settings import Settings
-from helix.store import StopGapStore, Store
+from helix.store import SqliteStore, StopGapStore, Store
+from helix.turso import TursoStore
+from tests.fake_turso import TOKEN, FakeTurso
+
+if TYPE_CHECKING:
+    from tests.watching import Services, WatchSite
 
 SALT = "planted-salt-planted-salt-planted-salt"
 CONTACT = "https://helix.example/about-checks"
@@ -76,6 +84,8 @@ class Internet:
         self.turns: dict[str, list[list[str]]] = {}
         self.lookups: list[str] = []
         self.connections: list[str] = []
+        #: Ports of other stand-ins on this machine, which are reached as they are.
+        self.own_ports: set[int] = set()
         connect = socket.socket.connect
         real = socket.getaddrinfo
         port = server.server_address[1]
@@ -91,6 +101,8 @@ class Internet:
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 0)) for ip in ips]
 
         def open_(sock: socket.socket, to: Any) -> None:
+            if to[0] == "127.0.0.1" and to[1] in self.own_ports:
+                return connect(sock, to)
             known = any(to[0] in ips for ips in self.names.values())
             if sock.family != socket.AF_INET or not known:
                 raise ConnectionRefusedError(61, "Connection refused")
@@ -170,4 +182,51 @@ class Clock:
 def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     clock = Clock()
     monkeypatch.setattr(time, "time", clock)
+    return clock
+
+
+#: Makes another store on the same data, as a second server process would.
+type Opener = Callable[[], Store]
+
+
+@pytest.fixture(params=["sqlite", "turso"])
+def lasting(request: pytest.FixtureRequest, tmp_path: Path, internet: Internet) -> Iterator[Opener]:
+    """The two kinds of store that watching works with."""
+    if request.param == "sqlite":
+        yield lambda: SqliteStore(str(tmp_path / "helix.db"))
+        return
+    server = FakeTurso()
+    internet.own_ports.add(server.server_address[1])
+    yield lambda: TursoStore(server.url, TOKEN)
+    assert server.left_open == 0
+    server.stop()
+
+
+@pytest.fixture
+def services(internet: Internet) -> Iterator[Services]:
+    from tests.watching import Services
+
+    server = Services()
+    internet.own_ports.add(server.server_address[1])
+    yield server
+    server.stop()
+
+
+@pytest.fixture
+def watcher(lasting: Opener, services: Services) -> WatchSite:
+    from tests.watching import WatchSite
+
+    return WatchSite(lasting(), services)
+
+
+@pytest.fixture
+def days(clock: Clock, monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """A clock that the engine goes by too."""
+
+    class Moved(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return datetime.fromtimestamp(clock.now, tz)
+
+    monkeypatch.setattr(engine_probe, "datetime", Moved)
     return clock

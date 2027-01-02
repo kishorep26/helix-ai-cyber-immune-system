@@ -78,6 +78,55 @@ def test_local_rules_have_to_be_asked_for_and_not_on_the_platform(env: dict[str,
         Settings.from_env(env)
 
 
+WATCHING = GOOD | {
+    "HELIX_WATCHING": "true",
+    "CRON_SECRET": "planted-secret-planted-secret-planted",
+    "HELIX_CHANNEL_KEY": "cGxhbnRlZC1rZXktb2YtdGhpcnR5LXR3by1ieXRlcyE=",
+}
+
+
+def test_watching_has_to_be_switched_on() -> None:
+    assert not Settings.from_env(GOOD).watching
+    settings = Settings.from_env(WATCHING)
+    assert (settings.watching, settings.max_watches) == (True, 25)
+    assert settings.status_pages == "https://helix.example/status/"
+    assert "planted" not in repr(settings)
+    assert WATCHING["HELIX_CHANNEL_KEY"] not in repr(settings)
+    two = WATCHING | {"HELIX_CHANNEL_KEY": f"{'A' * 43}=, {WATCHING['HELIX_CHANNEL_KEY']}"}
+    assert len(Settings.from_env(two | {"HELIX_MAX_WATCHES": "40"}).channel_keys) == 2
+
+
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        ({"HELIX_STORE": "memory", "HELIX_ALLOW_STOPGAP_STORE": "true"}, "HELIX_WATCHING"),
+        ({"HELIX_STORE": "sqlite", "HELIX_ALLOW_STOPGAP_STORE": "true"}, "HELIX_WATCHING"),
+        ({"HELIX_WATCHING": "planted"}, "HELIX_WATCHING"),
+        ({"CRON_SECRET": ""}, "CRON_SECRET"),
+        ({"CRON_SECRET": "planted-short"}, "CRON_SECRET"),
+        ({"HELIX_CHANNEL_KEY": ""}, "HELIX_CHANNEL_KEY"),
+        ({"HELIX_CHANNEL_KEY": "planted"}, "HELIX_CHANNEL_KEY"),
+        ({"HELIX_CHANNEL_KEY": "cGxhbnRlZA=="}, "HELIX_CHANNEL_KEY"),
+        ({"HELIX_MAX_WATCHES": "planted"}, "HELIX_MAX_WATCHES"),
+        ({"HELIX_MAX_WATCHES": "-1"}, "HELIX_MAX_WATCHES"),
+        ({"HELIX_MAX_WATCHES": "501"}, "HELIX_MAX_WATCHES"),
+    ],
+)
+def test_watching_refuses_to_start(change: dict[str, str], named: str) -> None:
+    with pytest.raises(SettingsError) as caught:
+        Settings.from_env(WATCHING | change)
+    assert named in str(caught.value)
+    assert "planted" not in str(caught.value)
+
+
+def test_watching_works_locally_with_a_file() -> None:
+    keys = ("HELIX_WATCHING", "CRON_SECRET", "HELIX_CHANNEL_KEY")
+    settings = Settings.from_env(LOCAL | {key: WATCHING[key] for key in keys})
+    assert (settings.watching, settings.store) == (True, "sqlite")
+    with pytest.raises(SettingsError, match="HELIX_WATCHING"):
+        Settings.from_env(LOCAL | {key: WATCHING[key] for key in keys} | {"HELIX_STORE": "memory"})
+
+
 def test_every_name_of_the_deployment_is_helix_itself() -> None:
     settings = Settings.from_env(
         GOOD

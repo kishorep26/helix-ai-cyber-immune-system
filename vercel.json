@@ -11,7 +11,7 @@
       "entrypoint": "helix.api.asgi:app",
       "functions": {
         "helix/api/asgi.py": {
-          "maxDuration": 180
+          "maxDuration": 300
         }
       }
     }
@@ -29,5 +29,11 @@
         "service": "web"
       }
     }
-  ]
+  ],
+  "schedules": {
+    "tick": {
+      "schedule": "*/30 * * * *",
+      "path": "/api/tick"
+    }
+  }
 }

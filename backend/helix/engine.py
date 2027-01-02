@@ -17,10 +17,10 @@ if find_spec("helix_watcher") is None:
 
 from helix_watcher import __version__ as ENGINE_VERSION
 from helix_watcher.config import DEFAULT_CONTROL_URLS, Check
-from helix_watcher.guard import Hosted, ascii_name
+from helix_watcher.guard import Hosted, NotAllowed, ascii_name
 from helix_watcher.probe import MAX_BODY_BYTES_HOSTED, ErrorKind, Observation, probe
-from helix_watcher.redact import redact
-from helix_watcher.web import WebResult, check_address
+from helix_watcher.redact import redact, redact_url
+from helix_watcher.web import WebResult, check_address, full_address
 
 __all__ = [
     "DEFAULT_CONTROL_URLS",
@@ -29,12 +29,15 @@ __all__ = [
     "Check",
     "ErrorKind",
     "Hosted",
+    "NotAllowed",
     "Observation",
     "WebResult",
     "ascii_name",
     "check_address",
+    "full_address",
     "probe",
     "redact",
+    "redact_url",
     "user_agent",
 ]
 

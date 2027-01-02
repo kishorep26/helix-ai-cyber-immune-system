@@ -20,6 +20,24 @@ class Code(Enum):
     PAUSED = ("paused", 503)
     UNAVAILABLE = ("unavailable", 503)
 
+    # Only for watching.
+    WATCHING_OFF = ("watching_off", 503)
+    WATCHING_LATE = ("watching_late", 503)
+    NOT_ALLOWED_TO_TICK = ("not_allowed", 401)
+    ADDRESS_HAS_SECRET = ("address_has_secret", 422)
+    WATCHES_FULL = ("watches_full", 409)
+    SITE_WATCHES_FULL = ("site_watches_full", 409)
+    WATCH_LIMIT = ("watch_limit", 429)
+    LINK_NOT_VALID = ("link_not_valid", 404)
+    WATCH_ENDED = ("watch_ended", 409)
+    NO_SUCH_CHANNEL = ("no_such_channel", 404)
+    CHANNELS_FULL = ("channels_full", 409)
+    WEBHOOK_NOT_VALID = ("webhook_not_valid", 422)
+    CHANNEL_REFUSED = ("channel_refused", 502)
+    CODE_LIMIT = ("code_limit", 429)
+    CODE_WRONG = ("code_wrong", 422)
+    CODE_EXPIRED = ("code_expired", 410)
+
     @property
     def status(self) -> int:
         return self.value[1]
@@ -49,4 +67,12 @@ def unavailable() -> Problem:
         Code.UNAVAILABLE,
         "Helix itself has a problem and did not check the site. This says nothing about the site. "
         "Try again in a few minutes.",
+    )
+
+
+def no_luck() -> Problem:
+    """For everything that has nothing to do with checking a site."""
+    return Problem(
+        Code.UNAVAILABLE,
+        "Helix itself has a problem and could not do this. Try again in a few minutes.",
     )

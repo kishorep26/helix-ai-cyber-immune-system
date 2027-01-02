@@ -5,6 +5,8 @@ A message about a wrong setting names the variable and never repeats its value.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 import re
 import secrets
@@ -12,12 +14,16 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from helix.engine import Hosted
 from helix.store import SqliteStore, StopGapStore, Store
 from helix.turso import TursoStore
 
 MIN_SECRET_CHARS = 32
+DEFAULT_MAX_WATCHES = 25
+#: Far more than one tick can check in its two minutes. It only catches typing mistakes.
+MOST_WATCHES = 500
 _YES_NO = {"true": True, "yes": True, "on": True, "1": True} | {
     "false": False, "no": False, "off": False, "0": False, "": False,
 }  # fmt: skip
@@ -32,6 +38,14 @@ def _all_deployments(url: str) -> list[str]:
     """
     parts = re.fullmatch(r"(.+?)-[a-z0-9]{9}-(.+\.vercel\.app)", url)
     return [f"{parts[1]}-*-{parts[2]}", f"{parts[1]}-{parts[2]}"] if parts else []
+
+
+def _is_channel_key(text: str) -> bool:
+    """Whether this is a key as `cryptography` makes them: 32 bytes, written in base64."""
+    try:
+        return len(base64.b64decode(text, altchars=b"-_", validate=True)) == 32
+    except (binascii.Error, ValueError):
+        return False
 
 
 class SettingsError(Exception):
@@ -51,6 +65,17 @@ class Settings:
     #: Only then may a header say who the visitor is.
     production: bool = False
     region: str | None = None
+    watching: bool = False
+    max_watches: int = DEFAULT_MAX_WATCHES
+    #: The first one encrypts. The others can still read what was encrypted with them.
+    channel_keys: tuple[str, ...] = field(default=(), repr=False)
+    cron_secret: str = field(default="", repr=False)
+
+    @property
+    def status_pages(self) -> str:
+        """Where the public page of a watch is, up to its id."""
+        parts = urlsplit(self.contact)
+        return f"{parts.scheme}://{parts.netloc}/status/"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -116,6 +141,25 @@ class Settings:
             )
 
         paused = yes("HELIX_PAUSED")
+
+        watching = yes("HELIX_WATCHING")
+        most = get("HELIX_MAX_WATCHES", str(DEFAULT_MAX_WATCHES))
+        if not re.fullmatch(r"[0-9]{1,3}", most) or int(most) > MOST_WATCHES:
+            wrong.append(f"HELIX_MAX_WATCHES must be a number from 0 to {MOST_WATCHES}")
+            most = "0"
+        cron_secret = get("CRON_SECRET")
+        keys = tuple(key.strip() for key in get("HELIX_CHANNEL_KEY").split(",") if key.strip())
+        if watching:
+            if store == "memory":
+                wrong.append("HELIX_WATCHING needs a store that lasts: HELIX_STORE=turso")
+            elif store == "sqlite" and production:
+                wrong.append("HELIX_WATCHING needs HELIX_STORE=turso in production")
+            if len(cron_secret) < MIN_SECRET_CHARS:
+                wrong.append(
+                    f"CRON_SECRET must have at least {MIN_SECRET_CHARS} characters for watching"
+                )
+            if not keys or not all(_is_channel_key(key) for key in keys):
+                wrong.append("HELIX_CHANNEL_KEY is missing or not a key of 32 bytes in base64")
         if wrong:
             raise SettingsError("Helix cannot start: " + "; ".join(wrong))
         return cls(
@@ -131,6 +175,10 @@ class Settings:
             paused=paused,
             production=production,
             region=get("VERCEL_REGION") or None,
+            watching=watching,
+            max_watches=int(most),
+            channel_keys=keys,
+            cron_secret=cron_secret,
         )
 
     def open_store(self) -> Store:

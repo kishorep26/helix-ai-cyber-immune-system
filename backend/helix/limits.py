@@ -31,6 +31,15 @@ REUSE_SECONDS = 60
 #: must be longer than the longest check: 120 seconds for a free Render service, and lookups.
 PLACE_SECONDS = 180
 
+# Watching.
+WATCHES_PER_VISITOR_PER_DAY = 3
+WATCHES_PER_HOST = 3
+CHANNELS_PER_WATCH = 3
+#: Messages with a code. They are the only ones that somebody can make Helix send at will.
+CODES_PER_VISITOR_PER_DAY = 10
+CODES_PER_TARGET_PER_DAY = 6
+CODES_PER_DAY = 100
+
 EVERYONE = "everyone"
 #: All keys that are given back at the end of a check start with this.
 PLACE = "place"
@@ -73,6 +82,21 @@ class Keys:
                 Rule(f"{PLACE}-sleeping", SLEEPING_AT_ONCE, PLACE_SECONDS),
             ]
         return rules
+
+    def new_watch(self, network: str) -> Rule:
+        return Rule(self._hash("watch-visitor", network), WATCHES_PER_VISITOR_PER_DAY, DAY)
+
+    def codes(self, network: str, target: str) -> list[Rule]:
+        """What one message with a code uses up. `target` is the secret of the channel."""
+        return [
+            Rule(self._hash("code-visitor", network), CODES_PER_VISITOR_PER_DAY, DAY),
+            Rule(self._hash("code-target", target), CODES_PER_TARGET_PER_DAY, DAY),
+            Rule("code-everyone", CODES_PER_DAY, DAY),
+        ]
+
+    def code(self, channel: str, code: str) -> str:
+        """Six digits are quickly guessed from a plain hash. Without the salt they are not."""
+        return self._hash("code", f"{channel}:{code}")
 
     def address(self, url: str) -> str:
         return self._hash("address", url)
