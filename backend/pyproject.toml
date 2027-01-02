@@ -5,6 +5,8 @@ description = "Helix on the web: paste an address and learn whether the site is 
 requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
+    # Encrypts the addresses of alert channels.
+    "cryptography>=51.0.1",
     "fastapi>=0.165.0",
     # The checking engine, from ../watcher (see [tool.uv.sources]). Vercel ships only this
     # service's own folder, so the engine has to be installed and cannot be found as source.
