@@ -26,7 +26,7 @@ def opened(host: str, seen: WebResult, page: str) -> Notice:
     return _notice(
         f"{host} is broken.",
         f"{seen['summary']}.",
-        f"Helix saw this at {_when(_at(seen))}, in two tries.",
+        f"Helix saw this at {_when(_at(seen))}{', in two tries' if seen['tries'] == 2 else ''}.",
         _next(seen),
         page,
     )

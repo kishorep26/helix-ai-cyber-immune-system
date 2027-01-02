@@ -9,6 +9,7 @@ that lease still holds. Alerts are written there too, and are sent afterwards.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,6 +25,9 @@ DAY = 24 * 3600
 WATCH_SECONDS = 90 * DAY
 #: What belongs to an ended watch is kept for this long, in case it is renewed after all.
 KEEP_ENDED_SECONDS = 30 * DAY
+#: A watch that tells nobody, because it has no confirmed channel, keeps its place for sure only
+#: this long after it was started or renewed. Then it goes when somebody needs the place.
+IDLE_SECONDS = 7 * DAY
 KEEP_RESULTS_SECONDS = 90 * DAY
 KEEP_INCIDENTS_SECONDS = 365 * DAY
 KEEP_TICKS_SECONDS = 30 * DAY
@@ -53,7 +57,7 @@ INCIDENTS_SHOWN = 20
 
 _SCHEMA = (
     # `id` is the public one. `expires_at` in the past means that the watch has ended, and
-    # `ended_by` says why if it was not just time: opted_out or robots.
+    # `ended_by` says why if it was not just time: opted_out, robots or place.
     "CREATE TABLE IF NOT EXISTS watch (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE,"
     " address TEXT NOT NULL, host TEXT NOT NULL, created_at REAL NOT NULL,"
     " expires_at REAL NOT NULL, end_told INTEGER NOT NULL DEFAULT 0,"
@@ -94,6 +98,15 @@ _SCHEMA = (
     " finished_at REAL, checked INTEGER, sent INTEGER)",
     "CREATE INDEX IF NOT EXISTS tick_finished ON tick (finished_at)",
 )
+
+#: Columns of `watch` that were added after its first version. SQLite has no "add it if it is not
+#: there", so the database is asked what it has.
+_LATER_COLUMNS = {
+    "silent_at": "REAL",
+    "silent_until": "REAL",
+    "paused_at": "REAL",
+    "robots_at": "REAL NOT NULL DEFAULT 0",
+}
 
 #: Whether this tick still has the watch. Takes the id of the watch and the holder.
 _HELD = "EXISTS (SELECT 1 FROM watch WHERE id = ? AND lease_holder = ?)"
@@ -151,22 +164,42 @@ class Watches:
         self._ready = False
 
     def _ask(self, *statements: Statement) -> list[list[Row]]:
-        first = [] if self._ready else [(sql, ()) for sql in _SCHEMA]
-        rows = self._store.ask(*first, *statements)[len(first) :]
-        self._ready = True
-        return rows
+        self._prepare()
+        return self._store.ask(*statements)
 
     def _transact(self, *statements: Statement) -> list[list[Row]]:
-        if not self._ready:
-            self._ask()
+        self._prepare()
         return self._store.transact(*statements)
+
+    def _prepare(self) -> None:
+        """Make the tables, once in a process, or bring those of an older build up to date."""
+        if self._ready:
+            return
+        *_, ((made_with,),) = self._store.ask(
+            *((sql, ()) for sql in _SCHEMA),
+            ("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'watch'", ()),
+        )
+        there = re.findall(r"\w+", str(made_with))
+        missing = [
+            (f"ALTER TABLE watch ADD COLUMN {name} {kind}", ())
+            for name, kind in _LATER_COLUMNS.items()
+            if name not in there
+        ]
+        if missing:
+            self._store.transact(*missing)
+        self._ready = True
 
     # --- Watches ---------------------------------------------------------------------------
 
-    def room(self, host: str, now: float) -> tuple[int, int]:
-        """How many watches are live: all, and those of this host."""
-        ((row,),) = self._ask((f"SELECT {_LIVE}, {_LIVE_HERE}", (now, now, host)))
-        return _int(row[0]), _int(row[1])
+    def room(self, host: str, now: float) -> tuple[int, int, int]:
+        """How many watches are live: all, those of this host, and those that would make room."""
+        ((row,),) = self._ask(
+            (
+                f"SELECT {_LIVE}, {_LIVE_HERE}, (SELECT count(*) FROM watch WHERE {_IDLE})",
+                (now, now, host, now, _idle_until(now)),
+            )
+        )
+        return _int(row[0]), _int(row[1]), _int(row[2])
 
     def add(
         self,
@@ -177,7 +210,8 @@ class Watches:
         first: Sequence[Statement],
     ) -> bool:
         """Create a watch if there is room, together with its first result."""
-        rows = self._transact(
+        _, *rows = self._transact(
+            _make_room(due.host, most, now),
             (
                 "INSERT INTO watch (id, token_hash, address, host, created_at, expires_at,"
                 " next_due, lease_holder) SELECT ?, ?, ?, ?, ?, ?, ?, ?"
@@ -196,9 +230,10 @@ class Watches:
         )
         return (str(rows[0][0]), str(rows[0][1])) if rows else None
 
-    def renew(self, watch: str, most: int, now: float) -> float | None:
+    def renew(self, watch: str, host: str, most: int, now: float) -> float | None:
         """Start the 90 days again. An ended watch needs room, as a new one does."""
         rows = self._transact(
+            _make_room(host, most, now, ended=watch),
             (
                 "UPDATE watch SET expires_at = ?, end_told = 0, ended_by = NULL,"
                 " next_due = CASE WHEN expires_at > ? THEN next_due ELSE ? END"
@@ -206,8 +241,8 @@ class Watches:
                 " watch AS w WHERE w.expires_at > ? AND w.host = watch.host) < ?))"
                 " RETURNING expires_at",
                 (now + WATCH_SECONDS, now, now, watch, now, now, most, now, WATCHES_PER_HOST),
-            )
-        )[0]
+            ),
+        )[1]
         return _float(rows[0][0]) if rows else None
 
     def pause(self, watch: str, now: float) -> bool:
@@ -448,10 +483,20 @@ class Watches:
         _, rows = self._transact(
             (
                 "UPDATE watch SET lease_until = ?, lease_holder = ? WHERE id IN (SELECT id FROM"
-                " watch WHERE next_due <= ? AND expires_at > ? AND lease_until <= ?"
-                " AND paused_at IS NULL"
+                " watch WHERE (next_due <= ? OR next_due > ?) AND expires_at > ?"
+                " AND (lease_until <= ? OR lease_until > ?) AND paused_at IS NULL"
                 " ORDER BY next_due, id LIMIT ?)",
-                (now + LEASE_SECONDS, holder, now, now, now, most),
+                # No time is ever set this far ahead, unless a clock was wrong for a moment.
+                (
+                    now + LEASE_SECONDS,
+                    holder,
+                    now,
+                    now + 2 * REST_SECONDS,
+                    now,
+                    now,
+                    now + 2 * LEASE_SECONDS,
+                    most,
+                ),
             ),
             (
                 "SELECT w.id, w.address, w.host, w.expires_at, w.end_told,"
@@ -530,6 +575,33 @@ class Watches:
 
 _LIVE = "(SELECT count(*) FROM watch WHERE expires_at > ?)"
 _LIVE_HERE = "(SELECT count(*) FROM watch WHERE expires_at > ? AND host = ?)"
+#: Takes the time and `_idle_until`.
+_IDLE = (
+    "expires_at > ? AND expires_at <= ? AND NOT EXISTS"
+    " (SELECT 1 FROM channel AS c WHERE c.watch = watch.id AND c.state = 'active')"
+)
+
+
+def _idle_until(now: float) -> float:
+    return now + WATCH_SECONDS - IDLE_SECONDS
+
+
+def _make_room(host: str, most: int, now: float, ended: str | None = None) -> Statement:
+    """If all places are taken, end the watch that has told nobody for the longest time.
+
+    Only when that makes the next statement work: for a new watch, or for `ended` to come back.
+    """
+    comes_back = ""
+    args: list[Value] = [now, now, _idle_until(now), now, most, now, host, WATCHES_PER_HOST]
+    if ended is not None:
+        comes_back = " AND EXISTS (SELECT 1 FROM watch WHERE id = ? AND expires_at <= ?)"
+        args += (ended, now)
+    return (
+        "UPDATE watch SET expires_at = ?, ended_by = 'place', lease_until = 0, lease_holder = NULL"
+        f" WHERE id = (SELECT id FROM watch WHERE {_IDLE} ORDER BY expires_at, id LIMIT 1)"
+        f" AND {_LIVE} = ? AND {_LIVE_HERE} < ?{comes_back}",
+        args,
+    )
 
 
 # --- What follows from a check ---------------------------------------------------------------

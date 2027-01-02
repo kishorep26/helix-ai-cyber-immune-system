@@ -149,8 +149,8 @@ class Watching:
         return {"token": token, "watch": watch}
 
     def _refuse_if_full(self, host: str) -> None:
-        all_, here = _or_problem(lambda: self._watches.room(host, time.time()))
-        if all_ >= self._most:
+        all_, here, idle = _or_problem(lambda: self._watches.room(host, time.time()))
+        if all_ > self._most or all_ - min(idle, 1) >= self._most:
             raise Problem(
                 Code.WATCHES_FULL,
                 f"Helix can watch {self._most} sites at a time, and all places are taken. "
@@ -171,7 +171,10 @@ class Watching:
         found = self._load(watch)
         if _or_problem(lambda: self._store.blocked_by(found["host"])) is not None:
             raise opted_out()
-        if _or_problem(lambda: self._watches.renew(watch, self._most, time.time())) is None:
+        if (
+            _or_problem(lambda: self._watches.renew(watch, found["host"], self._most, time.time()))
+            is None
+        ):
             self._refuse_if_full(found["host"])
             raise no_luck()
         return {"watch": self._read(watch)}
@@ -354,7 +357,10 @@ class Watching:
         found = _or_problem(lambda: self._watches.read(public_id))
         if found is None:
             raise _no_page()
-        if found["ended_by"] is not None:  # the owner of the site wants no part in this
+        if found["ended_by"] in (
+            "opted_out",
+            "robots",
+        ):  # the owner of the site wants no part in this
             found |= {"results": [], "days": [], "incidents": []}
         incidents = [
             incident
