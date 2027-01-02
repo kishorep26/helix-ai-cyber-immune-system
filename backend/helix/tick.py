@@ -11,7 +11,6 @@ import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, fields
-from urllib.parse import urlsplit
 
 from helix import messages, robots
 from helix.channels import Connect, Outcome, SecretBox, connect, send
@@ -21,6 +20,7 @@ from helix.engine import (
     NotAllowed,
     WebResult,
     check_address,
+    host_of,
     kept_silent,
     redact,
 )
@@ -59,7 +59,7 @@ class _Watching(Hosted):
 
     def vet_url(self, url: str) -> None:
         super().vet_url(url)
-        if url not in DEFAULT_CONTROL_URLS and self.blocked(_host(url)):
+        if url not in DEFAULT_CONTROL_URLS and self.blocked(host_of(url)):
             raise NotAllowed(BLOCKED_ON_THE_WAY)
 
 
@@ -330,7 +330,3 @@ def _question(due: Due) -> Question:
 
 def _since(began: float) -> float:
     return time.monotonic() - began
-
-
-def _host(url: str) -> str:
-    return (urlsplit(url).hostname or "").removesuffix(".")

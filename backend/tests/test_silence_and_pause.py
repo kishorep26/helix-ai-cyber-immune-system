@@ -10,7 +10,7 @@ import pytest
 
 from helix import engine, tick
 from helix.api import main
-from helix.watches import DAY
+from helix.limits import DAY
 from tests.conftest import Clock, Internet, Opener
 from tests.test_api import error
 from tests.test_limits import address, someone

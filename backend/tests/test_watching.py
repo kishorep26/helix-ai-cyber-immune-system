@@ -13,9 +13,9 @@ from typing import Any
 
 import pytest
 
+from helix.limits import DAY
 from helix.settings import SettingsError
 from helix.store import StopGapStore, Store, StoreDown
-from helix.watches import DAY
 from tests.conftest import Clock, Internet, Opener, Site
 from tests.test_api import error
 from tests.test_limits import address, someone

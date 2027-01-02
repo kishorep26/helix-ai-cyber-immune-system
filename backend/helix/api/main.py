@@ -1,4 +1,4 @@
-"""The web service: its addresses, one shape for every error, and nothing kept about visitors."""
+"""The web service: its addresses and one shape for every error."""
 
 from __future__ import annotations
 

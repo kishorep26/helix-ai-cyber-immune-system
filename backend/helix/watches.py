@@ -16,11 +16,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from helix.engine import WebResult, kept_silent
-from helix.limits import CHANNELS_PER_WATCH, WATCHES_PER_HOST
+from helix.limits import CHANNELS_PER_WATCH, DAY, WATCHES_PER_HOST
 from helix.messages import Notice
 from helix.store import Row, Statement, Store, Value
 
-DAY = 24 * 3600
 #: A watch ends after this time unless it is renewed.
 WATCH_SECONDS = 90 * DAY
 #: What belongs to an ended watch is kept for this long, in case it is renewed after all.

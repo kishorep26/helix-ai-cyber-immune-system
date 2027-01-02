@@ -15,7 +15,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from typing import Any
-from urllib.parse import urlsplit
 
 from helix import robots
 from helix.engine import (
@@ -25,6 +24,7 @@ from helix.engine import (
     NotAllowed,
     WebResult,
     check_address,
+    host_of,
     probe,
     redact,
 )
@@ -215,7 +215,7 @@ class _Gate:
 
     def before_opening(self, url: str) -> None:
         first = self._address is None
-        host = _host(url)
+        host = host_of(url)
         if not first and (host in self._hosts or url in DEFAULT_CONTROL_URLS):
             # A second try, a redirect within the site, or Helix testing its own network.
             return
@@ -236,7 +236,7 @@ class _Gate:
         self._count(url, first=True)
 
     def before_opening_robots(self, url: str) -> None:
-        host = _host(url)
+        host = host_of(url)
         if host in self._hosts:
             return
         with self._noting():
@@ -251,7 +251,8 @@ class _Gate:
     def before_connecting(self, url: str, addresses: tuple[str, ...]) -> None:
         """Count every server once that one of these connections may go to."""
         new = [ip for ip in addresses if ip not in self._ips]
-        if not new or _host(url) not in self._hosts:  # the second is Helix testing its own network
+        if not new or host_of(url) not in self._hosts:
+            # Counted already, or Helix testing its own network.
             return
         with self._noting():
             self._take(self._keys.servers(new), self._holder)
@@ -271,7 +272,7 @@ class _Gate:
             raise
 
     def _count(self, url: str, first: bool) -> None:
-        host = _host(url)
+        host = host_of(url)
         rules = [self._keys.host(host)]
         places: list[Rule] = []
         if first:
@@ -312,13 +313,9 @@ class _Gate:
             log("store_down", reason=str(exc), after_check=True)
 
 
-def _host(url: str) -> str:
-    return (urlsplit(url).hostname or "").removesuffix(".")
-
-
 def _shown_host(address: str | None) -> str | None:
     """The name of the site, unless the engine has hidden it because it looks like a key."""
     try:
-        return redact(_host(address or "")) or None
+        return redact(host_of(address or "")) or None
     except ValueError:  # "[hidden]" is not a name
         return None

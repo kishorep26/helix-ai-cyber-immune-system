@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 from importlib.util import find_spec
 from pathlib import Path
+from urllib.parse import urlsplit
 
 if find_spec("helix_watcher") is None:
     sys.path.append(str(Path(__file__).resolve().parents[2] / "watcher"))
@@ -35,12 +36,18 @@ __all__ = [
     "ascii_name",
     "check_address",
     "full_address",
+    "host_of",
     "kept_silent",
     "probe",
     "redact",
     "redact_url",
     "user_agent",
 ]
+
+
+def host_of(url: str) -> str:
+    """The name of the site in an address, in the one spelling that is counted and compared."""
+    return (urlsplit(url).hostname or "").removesuffix(".")
 
 
 def user_agent(contact: str) -> str:

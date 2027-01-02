@@ -18,7 +18,15 @@ from typing import Any
 from helix import channels, limits, messages
 from helix.channels import Connect, Outcome, SecretBox, connect, send
 from helix.checks import Checker
-from helix.engine import Hosted, NotAllowed, full_address, kept_silent, redact, redact_url
+from helix.engine import (
+    Hosted,
+    NotAllowed,
+    full_address,
+    host_of,
+    kept_silent,
+    redact,
+    redact_url,
+)
 from helix.limits import Keys, as_time
 from helix.logs import log
 from helix.problems import Code, Problem, no_luck, opted_out
@@ -94,7 +102,7 @@ class Watching:
             # Counted like any other address that Helix refuses, and in the same words.
             self._checker.check(typed, network)
             raise Problem(Code.ADDRESS_NOT_ALLOWED, f"{exc}.") from None
-        host = address.split("/")[2].partition(":")[0].removesuffix(".")
+        host = host_of(address)
         if _hides_something(address, host):
             raise Problem(
                 Code.ADDRESS_HAS_SECRET,
