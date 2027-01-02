@@ -54,6 +54,10 @@ code,.mono{font-family:var(--mono);font-size:var(--t16);overflow-wrap:anywhere}
 .btn:hover{opacity:.86}
 .btn[aria-disabled]{opacity:1;background:none;color:var(--second);border-color:var(--second);cursor:default}
 .btn.second{background:none;color:var(--text)}
+.btn.danger{background:none;color:var(--fail);border-color:var(--fail)}
+.link{min-height:44px;padding:0;font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}
+.link:hover{text-decoration-thickness:2px}
+.link[aria-pressed=true]{font-weight:600;text-decoration:none}
 .field{display:block;width:100%;min-height:48px;font:400 var(--t18)/1.3 var(--sans);color:var(--text);background:none;border:2px solid var(--second);border-radius:4px;padding:8px 12px}
 .field::placeholder{color:var(--second);opacity:1}
 .field[aria-invalid=true]{border-color:var(--fail)}
@@ -134,7 +138,7 @@ code,.mono{font-family:var(--mono);font-size:var(--t16);overflow-wrap:anywhere}
 
 /* Evidence */
 .facts{margin-top:24px;border-bottom:1px solid var(--line)}
-.facts div{display:grid;grid-template-columns:3fr 9fr;gap:4px 32px;padding:12px 0;border-top:1px solid var(--line)}
+.facts>div{display:grid;grid-template-columns:3fr 9fr;gap:4px 32px;padding:12px 0;border-top:1px solid var(--line)}
 .facts dt{color:var(--second)}
 .facts .mean{display:block;font-size:var(--t16);color:var(--second)}
 .val{font-variant-numeric:tabular-nums}
@@ -153,18 +157,72 @@ code,.mono{font-family:var(--mono);font-size:var(--t16);overflow-wrap:anywhere}
 .lead{font-size:var(--t22);line-height:1.45;margin-top:16px;max-width:38em}
 .sect{display:grid;grid-template-columns:4fr 8fr;gap:16px 32px;padding-top:32px;margin-top:64px;border-top:1px solid var(--line)}
 .sect .facts{margin-top:0}
-.sect .facts div:first-child{border-top:0;padding-top:0}
+.sect .facts>div:first-child{border-top:0;padding-top:0}
 .sect p+.facts{margin-top:24px}
 .cmd{display:block;background:var(--raised);padding:16px 20px;white-space:pre-wrap;line-height:1.75}
 .sect .panel{max-width:720px}
 .panel .field{flex:1 1 280px;width:auto}
 .panel .answer{min-height:56px;margin-top:16px}
+
+/* Watching. Names and texts from a watched site can be one long word. */
+.any{overflow-wrap:anywhere}
+.any .lead+.measure{margin-top:12px}
+.close{margin-top:8px}
+.apart{margin-top:40px}
+.far{margin-top:64px}
+.state.big{font-size:var(--t44);line-height:1.2}
+.notice{margin-top:24px;padding-left:12px;border-left:4px solid var(--second)}
+.trouble>*+*{margin-top:4px}
+.sect.later{padding-bottom:0}
+.sect.later h2{color:var(--second);font-weight:400}
+.plain li{padding-left:20px;position:relative}
+.plain li+li{margin-top:8px}
+.plain li::before{content:"";position:absolute;left:0;top:.45em;width:4px;height:.8em;background:var(--second)}
+.choice{display:flex;gap:16px;padding:16px 0;border-top:1px solid var(--line);cursor:pointer}
+.choice:last-of-type{border-bottom:1px solid var(--line)}
+.choice input{flex:none;width:24px;height:24px;margin:2px 0 0;accent-color:var(--text)}
+.choice b{font-weight:600;display:block}
+.code{max-width:9em;font-family:var(--mono);font-size:var(--t22);letter-spacing:.1em}
+.small.note{margin-top:8px}
+.panel>div>.field{width:100%}
+.few{margin-top:12px}
+[role=status]:empty{display:none}
+
+/* Incidents and checks in rows */
+.rows{margin-top:24px;border-bottom:1px solid var(--line)}
+.rows li{display:grid;grid-template-columns:3fr 6fr 3fr;align-items:center;gap:0 32px;padding:12px 0;border-top:1px solid var(--line)}
+.rows .mean{display:block;font-size:var(--t16);color:var(--second)}
+.log>li{display:grid;grid-template-columns:9em 1fr;gap:4px 32px;padding-bottom:40px;position:relative}
+.log>li::before{content:"";position:absolute;left:calc(9em + 15px);top:6px;bottom:-6px;width:2px;background:var(--line)}
+.log>li:last-child{padding-bottom:0}
+.log>li:last-child::before{display:none}
+.log time{font-variant-numeric:tabular-nums}
+.evidence li{line-height:1.75;color:var(--fail)}
+details{margin-top:24px;border-top:1px solid var(--line);padding-top:12px}
+.stack>details:first-child{margin-top:0;border-top:0;padding-top:0}
+details .log,details .facts{margin-top:24px}
+summary{cursor:pointer;min-height:44px}
+summary .state{margin-right:12px;vertical-align:top}
+
+/* The last 90 days. A day without a check is only a line. */
+.days{display:flex;align-items:flex-end;height:72px;margin-top:32px;border-bottom:1px solid var(--second)}
+.days i{flex:1;height:6px;margin-right:1px;background:var(--line)}
+.days .good{height:100%;background:var(--ok)}
+.days .bad{height:40%;background:var(--fail)}
+.days .unsure{height:70%;background:none;box-shadow:inset 0 0 0 2px var(--caution)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 24px;margin-top:16px;font-size:var(--t16)}
+.legend li{display:flex;align-items:center;gap:8px}
+.legend li::before{content:"";flex:none;width:8px;height:18px;background:var(--line)}
+.legend .good::before{background:var(--ok)}
+.legend .bad::before{height:8px;background:var(--fail)}
+.legend .unsure::before{height:14px;background:none;box-shadow:inset 0 0 0 2px var(--caution)}
+.legend .blank::before{height:4px}
 @media (max-width:1099px){.cols .ms{font-size:var(--t22);line-height:1.4}}
 @media (max-width:799px){
   .ask .line{flex-direction:column}
   .ask .field{flex:none;height:64px;font-size:var(--t22);padding:0 16px}
   .ask .btn{height:56px}
-  .steps li,.pair,.why,.sect,.facts div{grid-template-columns:1fr}
+  .steps li,.pair,.why,.sect,.facts>div{grid-template-columns:1fr}
   .why .cause{font-size:var(--t22)}
   .foot{margin-top:96px}.foot p{width:100%}
   .top nav{width:100%}
@@ -186,6 +244,10 @@ code,.mono{font-family:var(--mono);font-size:var(--t16);overflow-wrap:anywhere}
   .cols .off .ms{line-height:1.25}
   .scale.empty{display:block;height:auto}.scale.empty .bar{height:64px}
   .wait{height:64px}
+  .rows li{grid-template-columns:1fr}
+  .log>li{grid-template-columns:1fr;padding-left:20px}
+  .log>li::before{left:0;bottom:16px}
+  .log>li:last-child::before{display:block;bottom:0}
 }
 @media (max-width:379px){.verdict{font-size:var(--t30);line-height:1.3}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

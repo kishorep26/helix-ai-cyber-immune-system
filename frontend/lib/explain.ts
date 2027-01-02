@@ -210,7 +210,7 @@ function tries({ verdict, tries: all, failedTries: failed, note }: CheckResult):
   } as Partial<Record<string, string>>;
   const meaning = [
     note ? sentence(note) : verdict === "working" ? "One good answer is enough." : "",
-    all > 1 ? "The times above are from the last try." : "",
+    all > 1 ? "The times shown are from the last try." : "",
   ];
   return {
     label: "Tries",
@@ -248,7 +248,7 @@ export function visible(text: string): string {
 }
 
 /** A capital at the start and a full stop at the end. The engine sends neither in some places. */
-function sentence(text: string): string {
+export function sentence(text: string): string {
   const start = text.charAt(0).toUpperCase() + text.slice(1);
   return /[.!?]$/.test(start) ? start : `${start}.`;
 }
@@ -321,7 +321,7 @@ export function refusal(problem: Problem, now = new Date()): Refusal {
 }
 
 /** When to try again, in the visitor's own time. */
-function again(retryAt: string | null, now: Date): string {
+export function again(retryAt: string | null, now: Date): string {
   const time = new Date(retryAt ?? "");
   if (Number.isNaN(time.getTime())) return "Try again later.";
   const minutes = Math.max(1, Math.ceil((time.getTime() - now.getTime()) / 60_000));

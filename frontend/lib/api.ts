@@ -1,13 +1,14 @@
 /**
- * The only file that knows how the API looks. Everything it returns has been checked, so the
- * pages never meet a missing or odd value.
+ * This file and `watching.ts` are the only ones that know how the API looks. Everything they return
+ * has been checked, so the pages never meet a missing or odd value. `watching.ts` is apart because
+ * the home page does not load it.
  */
 
 /** Shows the API that a request comes from this page. Other sites cannot send it. */
 const HEADERS = { "Content-Type": "application/json", "X-Helix-Client": "web" };
 /** Longer than the slowest check, which is a sleeping free service on Render. */
-const CHECK_TIMEOUT_MS = 150_000;
-const SHORT_TIMEOUT_MS = 30_000;
+export const CHECK_TIMEOUT_MS = 150_000;
+export const SHORT_TIMEOUT_MS = 30_000;
 
 export const VERDICTS = ["working", "broken", "could not check", "not allowed"] as const;
 export type Verdict = (typeof VERDICTS)[number];
@@ -41,17 +42,36 @@ export interface CheckResult {
   checkedAt: string;
 }
 
-export type ProblemCode =
-  | "bad_request"
-  | "address_not_allowed"
-  | "opted_out"
-  | "visitor_limit"
-  | "site_limit"
-  | "daily_limit"
-  | "busy"
-  | "paused"
-  | "unavailable"
-  | "offline";
+const CODES = [
+  "bad_request",
+  "address_not_allowed",
+  "opted_out",
+  "visitor_limit",
+  "site_limit",
+  "daily_limit",
+  "busy",
+  "paused",
+  "unavailable",
+  // Only for watching.
+  "watching_off",
+  "address_has_secret",
+  "robots_refused",
+  "watches_full",
+  "site_watches_full",
+  "watch_limit",
+  "link_not_valid",
+  "watch_ended",
+  "not_found",
+  "no_such_channel",
+  "channels_full",
+  "webhook_not_valid",
+  "channel_refused",
+  "code_limit",
+  "code_wrong",
+  "code_expired",
+] as const;
+/** What the API can answer, and "offline", which only the page can know. */
+export type ProblemCode = (typeof CODES)[number] | "offline";
 
 /** Why there is no result. `message` is the API's own explanation, or empty. */
 export interface Problem {
@@ -59,6 +79,8 @@ export interface Problem {
   message: string;
   retryAt: string | null;
 }
+
+export type Answer<T> = { ok: true; value: T } | { ok: false; problem: Problem };
 
 export type CheckAnswer =
   | { ok: true; result: CheckResult; reused: boolean }
@@ -84,6 +106,15 @@ export interface About {
   maxPageKilobytes: number;
   /** False while Helix has no lasting memory, and forgets opt-outs when it restarts. */
   optOutLasts: boolean;
+  /** Null while Helix watches no sites. Then no page says a word about watching. */
+  watching: WatchingLimits | null;
+}
+
+export interface WatchingLimits {
+  most: number;
+  perSite: number;
+  visitorPerDay: number;
+  channelsPerWatch: number;
 }
 
 export interface OptOut {
@@ -92,39 +123,38 @@ export interface OptOut {
   message: string;
 }
 
-const CODES: readonly string[] = [
-  "bad_request",
-  "address_not_allowed",
-  "opted_out",
-  "visitor_limit",
-  "site_limit",
-  "daily_limit",
-  "busy",
-  "paused",
-  "unavailable",
-];
+export type Json = Record<string, unknown>;
 
-type Json = Record<string, unknown>;
-
-class WrongShape extends Error {}
+export class WrongShape extends Error {}
 
 const isObject = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-function object(value: unknown): Json {
+export function object(value: unknown): Json {
   if (!isObject(value)) throw new WrongShape();
   return value;
 }
-function text(value: unknown): string {
+export function text(value: unknown): string {
   if (typeof value !== "string") throw new WrongShape();
   return value;
 }
-function count(value: unknown): number {
+export function count(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new WrongShape();
   return value;
 }
-const optional = <T>(value: unknown, read: (value: unknown) => T): T | null =>
+export const optional = <T>(value: unknown, read: (value: unknown) => T): T | null =>
   value === null || value === undefined ? null : read(value);
+
+/** How long each step took, and the one that failed. */
+export function readSteps(raw: Json): Pick<CheckResult, "timings" | "stoppedAt"> {
+  return {
+    timings: optional(raw.timings_ms, (timings) => {
+      const from = object(timings);
+      return Object.fromEntries(STEP_KEYS.map((key) => [key, count(from[key])])) as Timings;
+    }),
+    stoppedAt: STEP_KEYS.find((key) => key === raw.stopped_at) ?? null,
+  };
+}
 
 export function readResult(value: unknown): CheckResult {
   const raw = object(value);
@@ -143,11 +173,7 @@ export function readResult(value: unknown): CheckResult {
     address: optional(raw.address, text),
     finalAddress: optional(raw.final_address, text),
     status: optional(raw.status, count),
-    timings: optional(raw.timings_ms, (timings) => {
-      const from = object(timings);
-      return Object.fromEntries(STEP_KEYS.map((key) => [key, count(from[key])])) as Timings;
-    }),
-    stoppedAt: STEP_KEYS.find((key) => key === raw.stopped_at) ?? null,
+    ...readSteps(raw),
     tries: count(raw.tries),
     failedTries: count(raw.failed_tries),
     checkedAt: text(raw.checked_at),
@@ -177,28 +203,40 @@ export function readAbout(value: unknown): About {
     maxRedirects: count(raw.max_redirects),
     maxPageKilobytes: count(raw.max_page_kilobytes),
     optOutLasts: object(raw.opt_out).lasting === true,
+    watching: readWatching(raw.watching),
+  };
+}
+
+/** A service from before watching says nothing about it. That counts as off. */
+function readWatching(value: unknown): WatchingLimits | null {
+  if (!isObject(value) || value.on !== true) return null;
+  return {
+    most: count(value.most),
+    perSite: count(value.per_site),
+    visitorPerDay: count(value.visitor_per_day),
+    channelsPerWatch: count(value.channels_per_watch),
   };
 }
 
 function readProblem(value: unknown): Problem {
   const error = isObject(value) && isObject(value.error) ? value.error : {};
-  const known = typeof error.code === "string" && CODES.includes(error.code);
+  const known = CODES.find((code) => code === error.code);
   return {
-    code: known ? (error.code as ProblemCode) : "unavailable",
+    code: known ?? "unavailable",
     message: known && typeof error.message === "string" ? error.message : "",
     retryAt: typeof error.retry_at === "string" ? error.retry_at : null,
   };
 }
 
-const problem = (code: ProblemCode): Problem => ({ code, message: "", retryAt: null });
+export const problem = (code: ProblemCode): Problem => ({ code, message: "", retryAt: null });
 
 /** Sends one request. Every way in which that can go wrong comes back as a Problem. */
-async function ask<T>(
+export async function ask<T>(
   path: string,
   init: RequestInit,
   timeout: number,
   read: (body: unknown) => T,
-): Promise<{ ok: true; value: T } | { ok: false; problem: Problem }> {
+): Promise<Answer<T>> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -220,7 +258,7 @@ async function ask<T>(
   }
 }
 
-const post = (body: Json): RequestInit => ({
+export const post = (body: Json): RequestInit => ({
   method: "POST",
   headers: HEADERS,
   body: JSON.stringify(body),
@@ -235,9 +273,7 @@ export async function checkAddress(address: string): Promise<CheckAnswer> {
 }
 
 /** Asks Helix to read the file in which a site's owner says whether it may visit. */
-export async function optOut(
-  host: string,
-): Promise<{ ok: true; value: OptOut } | { ok: false; problem: Problem }> {
+export async function optOut(host: string): Promise<Answer<OptOut>> {
   return ask("/api/opt-out", post({ host }), SHORT_TIMEOUT_MS, (body) => {
     const raw = object(body);
     return { changed: raw.changed === true, message: text(raw.message) };

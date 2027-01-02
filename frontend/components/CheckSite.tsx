@@ -120,7 +120,7 @@ export function CheckSite({ children }: { children: ReactNode }) {
           {state.at === "checking" ? (
             <Checking typed={state.typed} about={about} />
           ) : (
-            <Answer {...state} heading={heading} />
+            <Answer {...state} canWatch={Boolean(about?.watching)} heading={heading} />
           )}
         </div>
       )}
@@ -164,10 +164,12 @@ function Checking({ typed, about }: { typed: string; about: About | null }) {
 function Answer({
   typed,
   answer,
+  canWatch,
   heading,
 }: {
   typed: string;
   answer: CheckAnswer;
+  canWatch: boolean;
   heading: Ref<HTMLHeadingElement>;
 }) {
   if (answer.ok) {
@@ -176,6 +178,7 @@ function Answer({
       <Result
         view={explain(result, typed)}
         reusedFrom={reused ? inUtc(result.checkedAt) : null}
+        watchable={canWatch ? typed : null}
         heading={heading}
       />
     );
