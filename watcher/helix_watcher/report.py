@@ -21,6 +21,7 @@ from helix_watcher.redact import redact
 TITLE_MIDDLE = " is failing: "
 EXCERPT_CHARS = 600
 MAX_EVIDENCE = 10
+MAX_PLAIN_CHARS = 4000
 #: GitHub refuses a description above 65,536 characters. Checks beyond this are only counted.
 MAX_CHECKS_CHARS = 45_000
 #: A pass slower than this is worth a remark.
@@ -218,8 +219,14 @@ def _clean(text: str) -> str:
     return redact(text).replace("<!-- helix-incident", "<! helix-incident")
 
 
+def plain(text: str, limit: int = 300) -> str:
+    """One short line without secrets, control characters or invisible ones."""
+    # Cut first as well, because a long text is slow to search for secrets.
+    return _clip(" ".join(_clean(text[:MAX_PLAIN_CHARS]).split()), limit)
+
+
 def _code(text: str) -> str:
-    return f"`{_clip(' '.join(_clean(text).split())).replace('`', chr(39))}`"
+    return f"`{plain(text).replace('`', chr(39))}`"
 
 
 def _code_block(text: str) -> str:

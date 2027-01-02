@@ -5,7 +5,6 @@ from __future__ import annotations
 import errno
 import gzip
 import http.server
-import ipaddress
 import json
 import shutil
 import socket
@@ -15,13 +14,19 @@ import threading
 import time
 import zlib
 from collections.abc import Iterator
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from helix_watcher import guard
 from helix_watcher import probe as probe_module
 from helix_watcher.config import Check, JsonScalar
 from helix_watcher.probe import ErrorKind, Step, compare_body, compare_status, probe
+
+#: A check of a server on this machine, which Helix refuses unless it is told otherwise.
+local_check = partial(Check, allow_private=True)
 
 type Page = tuple[str, str, bytes]
 
@@ -45,6 +50,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/short":
             self._start(200, {"Content-Length": "100"})
             self.wfile.write(b"only this")
+        elif path == "/redirect":
+            self._start(302, {"Location": self.server.redirect})
+        elif path == "/slow-headers":  # a header line that never ends
+            self._send_for_ever(b"HTTP/1.1 200 OK\r\nX-Slow: ", b"x", 0.02)
+        elif path == "/continue":
+            self._send_for_ever(b"", b"HTTP/1.1 100 Continue\r\n\r\n" * 100)
+        elif path == "/endless":
+            self._send_for_ever(b"HTTP/1.1 200 OK\r\n\r\n", b"x" * 10_000)
+        elif path == "/tiny-chunks":
+            head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            self._send_for_ever(head, b"1\r\nx\r\n" * 1000)
+        elif path == "/huge-headers":
+            self._send_for_ever(b"HTTP/1.1 200 OK\r\n", b"X-Big: " + b"x" * 60_000 + b"\r\n")
+        elif path == "/headers":  # what the request looked like
+            self._start(200, {"Content-Type": "text/plain"})
+            self.wfile.write(f"{self.command} {self.path}\n{self.headers}".encode())
         elif path == "/garbage":
             self.wfile.write(b"this is not http\r\n\r\n")
         elif path == "/moved":
@@ -73,6 +94,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path.startswith("/hops/"):
             left = int(path.removeprefix("/hops/"))
             self._start(302, {"Location": f"/hops/{left - 1}" if left else "/ok"})
+        elif path.startswith("/leave/"):  # some steps, then out through /redirect
+            left = int(path.removeprefix("/leave/"))
+            self._start(302, {"Location": f"/leave/{left - 1}" if left else "/redirect"})
         elif path == "/to-umlaut":
             self._start(301, {"Location": "/café?q=ü".encode().decode("latin-1")})
         elif path == "/to-space":
@@ -103,6 +127,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         self._start(200, {"Content-Length": "5"})
 
+    def _send_for_ever(self, first: bytes, rest: bytes, pause: float = 0) -> None:
+        with suppress(OSError):
+            self.wfile.write(first)
+            while True:
+                self.wfile.write(rest)
+                time.sleep(pause)
+
     def _start(self, status: int, headers: dict[str, str]) -> None:
         self.send_response(status)
         for name, value in headers.items():
@@ -117,18 +148,23 @@ class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     #: What /page answers with: content type, content encoding and body.
     page: Page = ("", "", b"")
+    #: Where /redirect sends the client.
+    redirect = ""
 
     def handle_error(self, request: object, client_address: object) -> None:
         pass  # clients that hang up early are part of these tests
 
 
-def serve(context: ssl.SSLContext | None = None, page: Page | None = None) -> Iterator[int]:
+def serve(
+    context: ssl.SSLContext | None = None, page: Page | None = None, redirect: str = ""
+) -> Iterator[int]:
     server = Server(("127.0.0.1", 0), Handler)
+    server.redirect = redirect
     if page is not None:
         server.page = page
     if context is not None:
         server.socket = context.wrap_socket(server.socket, server_side=True)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     yield server.server_address[1]
     server.shutdown()
     server.server_close()
@@ -150,7 +186,7 @@ def ask(
     host: str = "127.0.0.1",
 ) -> probe_module.Observation:
     return probe(
-        Check(
+        local_check(
             "test",
             f"http://{host}:{port}{path}",
             timeout,
@@ -294,7 +330,7 @@ def test_certificates(
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(pem)
     for port in serve(context):
-        seen = probe(Check("test", f"https://127.0.0.1:{port}/", 5))
+        seen = probe(local_check("test", f"https://127.0.0.1:{port}/", 5))
         if code is None:
             assert seen.ok
             assert seen.certificate_issuer == "Test"
@@ -352,26 +388,26 @@ def test_text_is_found_however_the_page_is_encoded(
     content_type: str, encoding: str, body: bytes
 ) -> None:
     for port in serve(page=(content_type, encoding, body)):
-        seen = probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="Café"))
+        seen = probe(local_check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="Café"))
         assert seen.problems == ()
 
 
 def test_a_japanese_mail_style_encoding_is_read() -> None:
     page = ("text/html; charset=iso-2022-jp", "", "日本".encode("iso-2022-jp"))
     for port in serve(page=page):
-        assert probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="日本")).ok
+        assert probe(local_check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="日本")).ok
 
 
 def test_json_with_a_byte_order_mark_is_read() -> None:
     for port in serve(page=("application/json", "", b'\xef\xbb\xbf{"status": "ok"}')):
-        check = Check("t", f"http://127.0.0.1:{port}/page", 5, expect_json={"status": "ok"})
+        check = local_check("t", f"http://127.0.0.1:{port}/page", 5, expect_json={"status": "ok"})
         assert probe(check).problems == ()
 
 
 def test_a_small_page_cannot_unpack_into_a_huge_one() -> None:
     bomb = gzip.compress(b"x" * (50 * 1024 * 1024))
     for port in serve(page=("text/plain", "gzip", bomb)):
-        seen = probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="y"))
+        seen = probe(local_check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="y"))
         assert seen.problems == ()
         assert "1 MB" in (seen.unsure or "")
 
@@ -398,23 +434,23 @@ def test_a_page_that_cannot_be_read_is_neither_broken_nor_fine(page: Page, reaso
     for port in serve(page=page):
         url = f"http://127.0.0.1:{port}/page"
         for check in (
-            Check("t", url, 5, expect_text="hello"),
-            Check("t", url, 5, expect_json={"status": "ok"}),
+            local_check("t", url, 5, expect_text="hello"),
+            local_check("t", url, 5, expect_json={"status": "ok"}),
         ):
             seen = probe(check)
             assert seen.problems == ()
             assert not seen.ok
             assert reason in (seen.unsure or "")
         # What does not depend on the text is still judged.
-        assert probe(Check("t", url, 5)).ok
-        seen = probe(Check("t", url, 5, expect_status=(204,), expect_text="hello"))
+        assert probe(local_check("t", url, 5)).ok
+        seen = probe(local_check("t", url, 5, expect_status=(204,), expect_text="hello"))
         assert seen.problems == ("status 200, expected 204",)
         assert seen.unsure is None
 
 
 def test_text_before_the_read_limit_is_enough() -> None:
     for port in serve(page=("text/plain", "", b"hello" + b"x" * 2**21)):
-        assert probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="hello")).ok
+        assert probe(local_check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="hello")).ok
 
 
 def test_a_redirect_that_waits_for_its_cookie_is_followed(port: int) -> None:
@@ -424,8 +460,7 @@ def test_a_redirect_that_waits_for_its_cookie_is_followed(port: int) -> None:
 
 
 def test_a_cookie_does_not_go_to_another_host(port: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    public = ipaddress.ip_address("1.1.1.1")
-    monkeypatch.setattr(ipaddress, "ip_address", lambda _: public)
+    monkeypatch.setattr(guard, "is_public", lambda _: True)
     assert ask(port, "/cookie-elsewhere", host="localhost").body == "without"
     assert ask(port, "/cookie-elsewhere").body == "with"
 
@@ -465,3 +500,18 @@ def test_the_error_of_the_address_that_could_be_reached_is_reported(
     seen = ask(80, "/")
     assert seen.error is not None
     assert seen.error.kind is ErrorKind.TIMEOUT
+
+
+def test_every_step_has_its_own_time_and_they_add_up(port: int) -> None:
+    good = ask(port, "/moved")
+    assert set(good.timings) == set(Step)
+    assert sum(good.timings.values()) == pytest.approx(good.seconds)
+    assert min(good.timings[s] for s in Step if s is not Step.TLS) > 0
+    assert good.timings[Step.TLS] == 0  # plain http
+
+
+@pytest.mark.parametrize(("path", "slow"), [("/silent", Step.RESPONSE), ("/drip", Step.BODY)])
+def test_the_time_lands_on_the_step_that_took_it(port: int, path: str, slow: Step) -> None:
+    seen = ask(port, path, timeout=0.4)
+    assert seen.timings[slow] > 0.35
+    assert sum(seen.timings.values()) == pytest.approx(seen.seconds)

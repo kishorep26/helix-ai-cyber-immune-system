@@ -1,14 +1,58 @@
 import type { NextConfig } from "next";
 
-// On Vercel the API is served from the same origin (/api/* is routed to the Python service), so
-// the client uses relative URLs. Elsewhere it defaults to the local API on :8000.
-const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? (process.env.VERCEL ? "" : "http://localhost:8000");
+const development = process.env.NODE_ENV === "development";
+
+/**
+ * Nothing is loaded from anywhere but this site, and nothing inline runs. The pages need no
+ * exception: Next.js puts only data, and no code, into the HTML of these pages. The development
+ * server does need two.
+ */
+const policy = [
+  "default-src 'none'",
+  `script-src 'self'${development ? " 'unsafe-eval'" : ""}`,
+  `style-src 'self'${development ? " 'unsafe-inline'" : ""}`,
+  "img-src 'self'",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "manifest-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
 
 const nextConfig: NextConfig = {
-  env: { NEXT_PUBLIC_API_URL: apiUrl },
-  // The Docker image runs the self-contained server; `next start` locally needs the default.
-  output: process.env.NEXT_STANDALONE === "1" ? "standalone" : undefined,
   poweredByHeader: false,
+  reactStrictMode: true,
+  async headers() {
+    return [
+      {
+        // The API sends its own headers.
+        source: "/((?!api/).*)",
+        headers: [
+          { key: "Content-Security-Policy", value: policy },
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          { key: "Permissions-Policy", value: "camera=(), geolocation=(), microphone=()" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Strict-Transport-Security", value: "max-age=63072000" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "DENY" },
+        ],
+      },
+      {
+        // The icon changes its colours with the browser's theme, in a style of its own.
+        source: "/icon.svg",
+        headers: [
+          { key: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'" },
+        ],
+      },
+    ];
+  },
+  async rewrites() {
+    // On Vercel the platform sends /api/* to the Python service. Elsewhere this does.
+    if (process.env.VERCEL) return [];
+    const api = process.env.HELIX_API_URL ?? "http://localhost:8000";
+    return [{ source: "/api/:path*", destination: `${api}/api/:path*` }];
+  },
 };
 
 export default nextConfig;

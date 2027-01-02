@@ -160,6 +160,8 @@ def timeout(seen: Observation, host: Host) -> Cause | None:
         next_step = "Look in the app's logs for requests that hang, often on a slow dependency."
     if host is Host.RENDER:
         next_step += " A free Render service that was asleep normally wakes within this time."
+    elif seen.hosted:
+        next_step += " If the site sleeps while nobody visits it, check again in a minute."
     return Cause(CauseName.TIMEOUT, summary, Basis.SEEN, seen.problems, next_step)
 
 
@@ -294,7 +296,9 @@ def _vercel_rule(seen: Observation, wanted: CauseName) -> Cause | None:
         known.summary,
         known.basis,
         (evidence, f"status {seen.status}"),
-        known.next_step,
+        known.next_step.replace("in helix.yml", "for typing mistakes")
+        if seen.hosted
+        else known.next_step,
     )
 
 
@@ -476,10 +480,17 @@ def dependency_down(seen: Observation, host: Host) -> Cause | None:
 
 
 def unknown(seen: Observation) -> Cause:
-    if seen.error is not None:
+    next_step = "Read the app's logs for the time of the failure, and check what was deployed last."
+    if seen.hosted and seen.error is not None and seen.error.kind is ErrorKind.REDIRECT:
+        summary = "The site redirects in a circle, so its page never opens"
+        next_step = "Check the redirect rules of the app, its host and any proxy in front of them."
+    elif seen.error is not None:
         summary = "The response could not be used, and nothing in it says why"
     elif (seen.status or 0) >= 500:
         summary = f"The app answered with an error ({seen.status}) that does not say why"
+    elif seen.hosted:
+        summary = f"The site answered with status {seen.status} instead of its page"
+        next_step = "Check the address for typing mistakes, then what was deployed last."
     else:
         summary = "The site answered, but not with what helix.yml expects"
     return Cause(
@@ -487,7 +498,7 @@ def unknown(seen: Observation) -> Cause:
         summary,
         Basis.NONE,
         seen.problems,
-        "Read the app's logs for the time of the failure, and check what was deployed last.",
+        next_step,
     )
 
 

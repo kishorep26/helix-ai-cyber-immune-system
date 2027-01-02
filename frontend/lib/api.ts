@@ -1,72 +1,251 @@
-import type {
-  Action,
-  AppConfig,
-  Fleet,
-  IncidentDetail,
-  IncidentSummary,
-  Run,
-  Scenario,
-  TickResult,
-} from "./types";
+/**
+ * The only file that knows how the API looks. Everything it returns has been checked, so the
+ * pages never meet a missing or odd value.
+ */
 
-// Empty string = same origin (the unified Vercel deployment routes /api/* to the backend).
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(
-  /\/$/,
-  "",
-);
+/** Shows the API that a request comes from this page. Other sites cannot send it. */
+const HEADERS = { "Content-Type": "application/json", "X-Helix-Client": "web" };
+/** Longer than the slowest check, which is a sleeping free service on Render. */
+const CHECK_TIMEOUT_MS = 150_000;
+const SHORT_TIMEOUT_MS = 30_000;
 
-// Every state-changing call carries this header. Browsers only send custom headers cross-origin
-// after a CORS preflight the API allow-lists, which is what makes it a CSRF defence.
-export const CLIENT_HEADER = { "X-Helix-Client": "web" } as const;
+export const VERDICTS = ["working", "broken", "could not check", "not allowed"] as const;
+export type Verdict = (typeof VERDICTS)[number];
 
-export class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
+export const STEP_KEYS = ["lookup", "connect", "tls", "wait", "read"] as const;
+export type StepKey = (typeof STEP_KEYS)[number];
+export type Timings = Record<StepKey, number>;
+
+export interface Cause {
+  name: string;
+  confidence: string;
+  basis: string;
+}
+
+/** What the engine found out. Parts of the texts come from the checked site: show them as text. */
+export interface CheckResult {
+  verdict: Verdict;
+  summary: string;
+  cause: Cause | null;
+  nextStep: string | null;
+  note: string | null;
+  evidence: string[];
+  address: string | null;
+  finalAddress: string | null;
+  status: number | null;
+  timings: Timings | null;
+  /** The step that could not be finished, or null when every step was. */
+  stoppedAt: StepKey | null;
+  tries: number;
+  failedTries: number;
+  checkedAt: string;
+}
+
+export type ProblemCode =
+  | "bad_request"
+  | "address_not_allowed"
+  | "opted_out"
+  | "visitor_limit"
+  | "site_limit"
+  | "daily_limit"
+  | "busy"
+  | "paused"
+  | "unavailable"
+  | "offline";
+
+/** Why there is no result. `message` is the API's own explanation, or empty. */
+export interface Problem {
+  code: ProblemCode;
+  message: string;
+  retryAt: string | null;
+}
+
+export type CheckAnswer =
+  | { ok: true; result: CheckResult; reused: boolean }
+  | { ok: false; problem: Problem };
+
+export interface About {
+  userAgent: string;
+  region: string | null;
+  visitorPerTenMinutes: number;
+  visitorPerDay: number;
+  sitePerTenMinutes: number;
+  serverPerTenMinutes: number;
+  atOnce: number;
+  visitorAtOnce: number;
+  sleepingAtOnce: number;
+  everyonePerDay: number;
+  sameResultSeconds: number;
+  secondsPerTry: number;
+  secondsInTotal: number;
+  secondsBeforeSecondTry: number;
+  secondsInTotalForSleepingSites: number;
+  maxRedirects: number;
+  maxPageKilobytes: number;
+  /** False while Helix has no lasting memory, and forgets opt-outs when it restarts. */
+  optOutLasts: boolean;
+}
+
+export interface OptOut {
+  /** Helix found a clear wish in the file and followed it. */
+  changed: boolean;
+  message: string;
+}
+
+const CODES: readonly string[] = [
+  "bad_request",
+  "address_not_allowed",
+  "opted_out",
+  "visitor_limit",
+  "site_limit",
+  "daily_limit",
+  "busy",
+  "paused",
+  "unavailable",
+];
+
+type Json = Record<string, unknown>;
+
+class WrongShape extends Error {}
+
+const isObject = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function object(value: unknown): Json {
+  if (!isObject(value)) throw new WrongShape();
+  return value;
+}
+function text(value: unknown): string {
+  if (typeof value !== "string") throw new WrongShape();
+  return value;
+}
+function count(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new WrongShape();
+  return value;
+}
+const optional = <T>(value: unknown, read: (value: unknown) => T): T | null =>
+  value === null || value === undefined ? null : read(value);
+
+export function readResult(value: unknown): CheckResult {
+  const raw = object(value);
+  const verdict = VERDICTS.find((known) => known === raw.verdict);
+  if (!verdict || !Array.isArray(raw.evidence)) throw new WrongShape();
+  return {
+    verdict,
+    summary: text(raw.summary),
+    cause: optional(raw.cause, (cause) => {
+      const { name, confidence, basis } = object(cause);
+      return { name: text(name), confidence: text(confidence), basis: text(basis) };
+    }),
+    nextStep: optional(raw.next_step, text),
+    note: optional(raw.note, text),
+    evidence: raw.evidence.map(text),
+    address: optional(raw.address, text),
+    finalAddress: optional(raw.final_address, text),
+    status: optional(raw.status, count),
+    timings: optional(raw.timings_ms, (timings) => {
+      const from = object(timings);
+      return Object.fromEntries(STEP_KEYS.map((key) => [key, count(from[key])])) as Timings;
+    }),
+    stoppedAt: STEP_KEYS.find((key) => key === raw.stopped_at) ?? null,
+    tries: count(raw.tries),
+    failedTries: count(raw.failed_tries),
+    checkedAt: text(raw.checked_at),
+  };
+}
+
+export function readAbout(value: unknown): About {
+  const raw = object(value);
+  const limits = object(raw.limits);
+  const seconds = object(raw.seconds);
+  return {
+    userAgent: text(raw.user_agent),
+    region: optional(raw.region, text),
+    visitorPerTenMinutes: count(limits.visitor_per_10_minutes),
+    visitorPerDay: count(limits.visitor_per_day),
+    sitePerTenMinutes: count(limits.site_per_10_minutes),
+    serverPerTenMinutes: count(limits.server_per_10_minutes),
+    atOnce: count(limits.at_once),
+    visitorAtOnce: count(limits.visitor_at_once),
+    sleepingAtOnce: count(limits.sleeping_at_once),
+    everyonePerDay: count(limits.everyone_per_day),
+    sameResultSeconds: count(limits.same_result_for_seconds),
+    secondsPerTry: count(seconds.per_try),
+    secondsInTotal: count(seconds.in_total),
+    secondsBeforeSecondTry: count(seconds.before_second_try),
+    secondsInTotalForSleepingSites: count(seconds.in_total_for_sleeping_sites),
+    maxRedirects: count(raw.max_redirects),
+    maxPageKilobytes: count(raw.max_page_kilobytes),
+    optOutLasts: object(raw.opt_out).lasting === true,
+  };
+}
+
+function readProblem(value: unknown): Problem {
+  const error = isObject(value) && isObject(value.error) ? value.error : {};
+  const known = typeof error.code === "string" && CODES.includes(error.code);
+  return {
+    code: known ? (error.code as ProblemCode) : "unavailable",
+    message: known && typeof error.message === "string" ? error.message : "",
+    retryAt: typeof error.retry_at === "string" ? error.retry_at : null,
+  };
+}
+
+const problem = (code: ProblemCode): Problem => ({ code, message: "", retryAt: null });
+
+/** Sends one request. Every way in which that can go wrong comes back as a Problem. */
+async function ask<T>(
+  path: string,
+  init: RequestInit,
+  timeout: number,
+  read: (body: unknown) => T,
+): Promise<{ ok: true; value: T } | { ok: false; problem: Problem }> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      credentials: "omit",
+      signal: AbortSignal.timeout(timeout),
+    });
+  } catch {
+    return { ok: false, problem: problem(navigator.onLine ? "unavailable" : "offline") };
+  }
+  try {
+    const body: unknown = await response.json();
+    return response.ok
+      ? { ok: true, value: read(body) }
+      : { ok: false, problem: readProblem(body) };
+  } catch {
+    // Not from the API. In front of it is a firewall, which also refuses too many requests.
+    return { ok: false, problem: problem(response.status === 429 ? "visitor_limit" : "unavailable") };
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...CLIENT_HEADER, ...init?.headers },
-    cache: "no-store",
-    credentials: "include", // the public demo scopes incidents with an HttpOnly cookie
+const post = (body: Json): RequestInit => ({
+  method: "POST",
+  headers: HEADERS,
+  body: JSON.stringify(body),
+});
+
+export async function checkAddress(address: string): Promise<CheckAnswer> {
+  const answer = await ask("/api/check", post({ address }), CHECK_TIMEOUT_MS, (body) => {
+    const raw = object(body);
+    return { result: readResult(raw.result), reused: raw.reused === true };
   });
-  if (!res.ok) {
-    let detail = res.statusText;
-    try {
-      const body = (await res.json()) as { detail?: unknown };
-      if (typeof body.detail === "string") detail = body.detail;
-    } catch {
-      // non-JSON error body
-    }
-    throw new ApiError(res.status, detail);
-  }
-  return (await res.json()) as T;
+  return answer.ok ? { ok: true, ...answer.value } : answer;
 }
 
-export const api = {
-  config: () => request<AppConfig>("/api/config"),
-  tick: () => request<TickResult>("/api/tick", { method: "POST" }),
-  scenarios: () => request<Scenario[]>("/api/scenarios"),
-  fleet: () => request<Fleet>("/api/fleet"),
-  incidents: () => request<IncidentSummary[]>("/api/incidents"),
-  incident: (id: string) => request<IncidentDetail>(`/api/incidents/${id}`),
-  injectFault: (scenarioId: string) =>
-    request<IncidentSummary>("/api/incidents", {
-      method: "POST",
-      body: JSON.stringify({ scenario_id: scenarioId }),
-    }),
-  reinvestigate: (incidentId: string) =>
-    request<Run>(`/api/incidents/${incidentId}/runs`, { method: "POST", body: "{}" }),
-  decide: (actionId: string, approve: boolean, decidedBy = "operator") =>
-    request<Action>(`/api/actions/${actionId}/${approve ? "approve" : "reject"}`, {
-      method: "POST",
-      body: JSON.stringify({ decided_by: decidedBy }),
-    }),
-  runStreamUrl: (runId: string) => `${API_URL}/api/runs/${runId}/stream`,
-  eventsUrl: () => `${API_URL}/api/events`,
-};
+/** Asks Helix to read the file in which a site's owner says whether it may visit. */
+export async function optOut(
+  host: string,
+): Promise<{ ok: true; value: OptOut } | { ok: false; problem: Problem }> {
+  return ask("/api/opt-out", post({ host }), SHORT_TIMEOUT_MS, (body) => {
+    const raw = object(body);
+    return { changed: raw.changed === true, message: text(raw.message) };
+  });
+}
+
+/** The limits in force, or null when Helix cannot be reached. */
+export async function readLimits(): Promise<About | null> {
+  const answer = await ask("/api/about", {}, SHORT_TIMEOUT_MS, readAbout);
+  return answer.ok ? answer.value : null;
+}

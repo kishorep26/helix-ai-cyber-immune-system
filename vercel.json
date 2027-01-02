@@ -8,12 +8,26 @@
     "api": {
       "root": "backend/",
       "framework": "fastapi",
-      "entrypoint": "helix.api.asgi:app"
+      "entrypoint": "helix.api.asgi:app",
+      "functions": {
+        "helix/api/asgi.py": {
+          "maxDuration": 180
+        }
+      }
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": { "service": "api" } },
-    { "source": "/(.*)", "destination": { "service": "web" } }
-  ],
-  "crons": [{ "path": "/api/cron/tick", "schedule": "17 6 * * *" }]
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "web"
+      }
+    }
+  ]
 }

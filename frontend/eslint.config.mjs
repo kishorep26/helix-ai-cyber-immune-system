@@ -14,6 +14,9 @@ export default tseslint.config(
       ...nextPlugin.configs.recommended.rules,
       ...nextPlugin.configs["core-web-vitals"].rules,
       ...reactHooks.configs.recommended.rules,
+      // Links between the pages are plain on purpose: each is a small static file, and a page that
+      // is loaded anew needs no router.
+      "@next/next/no-html-link-for-pages": "off",
     },
   },
 );

@@ -7,7 +7,7 @@
 **/.ruff_cache
 **/.pytest_cache
 backend/tests
-backend/evals/reports
+watcher/tests
 docs
 .github
 .env

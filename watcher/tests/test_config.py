@@ -163,3 +163,8 @@ def test_names_must_be_unique() -> None:
 def test_a_missing_file_says_how_to_go_on(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="--config"):
         load_config(tmp_path / "helix.yml")
+
+
+def test_allow_private_must_be_true_or_false() -> None:
+    text = "sites: [{name: A, allow_private: 'no', checks: ['https://a.example/']}]"
+    assert "allow_private: must be true or false" in problems(text)[0]

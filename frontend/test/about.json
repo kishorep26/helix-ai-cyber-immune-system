@@ -1,0 +1,13 @@
+{
+  "user_agent": "helix-watcher/2.1.0 (+https://helix-tau-taupe.vercel.app/about-checks)",
+  "contact": "https://helix-tau-taupe.vercel.app/about-checks",
+  "region": "iad1",
+  "limits": {
+    "visitor_per_10_minutes": 11, "visitor_per_day": 31, "site_per_10_minutes": 7, "server_per_10_minutes": 30,
+    "everyone_per_day": 301, "at_once": 5, "visitor_at_once": 2, "sleeping_at_once": 3, "same_result_for_seconds": 60
+  },
+  "seconds": { "per_try": 10, "in_total": 25, "before_second_try": 3, "in_total_for_sleeping_sites": 120 },
+  "max_redirects": 5,
+  "max_page_kilobytes": 257,
+  "opt_out": { "path": "/.well-known/helix.txt", "stay_away_line": "opt-out", "come_back_line": "opt-in", "rule": "", "lasting": true }
+}

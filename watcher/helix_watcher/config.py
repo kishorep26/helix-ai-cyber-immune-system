@@ -10,7 +10,7 @@ import difflib
 import json
 import re
 from collections.abc import Hashable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -68,6 +68,8 @@ class Check:
     expect_json: Mapping[str, JsonScalar] = field(default_factory=dict)
     body: bytes | None = None
     body_type: str | None = None
+    #: The owner of the settings file wants this host checked although it is not public.
+    allow_private: bool = False
 
 
 @dataclass(frozen=True)
@@ -167,12 +169,16 @@ class _Reader:
         name = self._name(raw.get("name"), where)
         if name:
             where = f"{where} ({name})"
-        self._known_keys(raw, {"name", "host", "repo", "checks"}, where)
+        self._known_keys(raw, {"name", "host", "repo", "allow_private", "checks"}, where)
         repo = self._repo(raw.get("repo"), where)
         raw_checks = self._list(raw.get("checks"), f"{where} checks", "check")
         host = self._host(raw.get("host"), raw_checks, where)
+        private = raw.get("allow_private", False)
+        if not isinstance(private, bool):
+            self._problem(f"{where} allow_private", "must be true or false, without quotes")
+            private = False
         checks = [
-            check
+            replace(check, allow_private=private)
             for index, raw_check in enumerate(raw_checks)
             if (check := self._check(raw_check, host, f"{where} checks[{index + 1}]")) is not None
         ]
@@ -222,7 +228,7 @@ class _Reader:
 
     def _host(self, value: object, raw_checks: list[object], where: str) -> Host:
         if value is None:
-            return _guess_host(raw_checks)
+            return _host_of_checks(raw_checks)
         if isinstance(value, str) and value.lower() in list(Host):
             return Host(value.lower())
         self._problem(f"{where} host", f"must be one of: {', '.join(Host)} (got {value!r})")
@@ -253,7 +259,7 @@ class _Reader:
         except ValueError as exc:
             self._problem(where, f"is not a valid address: {exc}")
             return None
-        if not host or not _valid_hostname(host):
+        if not host or not valid_hostname(host):
             self._problem(where, "has no valid host name")
             return None
         if parts.username is not None or parts.password is not None:
@@ -346,24 +352,30 @@ class _Reader:
         self.problems.append(f"{where}: {message}")
 
 
-def _valid_hostname(host: str) -> bool:
+def valid_hostname(host: str) -> bool:
     if ":" in host:  # an IPv6 address; urlsplit has already checked the brackets
         return True
     labels = host.removesuffix(".").split(".")
     return len(host) <= 253 and all(re.fullmatch(r"[A-Za-z0-9_-]{1,63}", x) for x in labels)
 
 
-def _guess_host(raw_checks: list[object]) -> Host:
+def _host_of_checks(raw_checks: list[object]) -> Host:
     """The host type from a well-known address, so a sleeping Render site gets its long timeout."""
     for raw in raw_checks:
         url = raw.get("url") if isinstance(raw, dict) else raw
         if not isinstance(url, str):
             continue
-        try:
-            hostname = urlsplit(url).hostname or ""
-        except ValueError:
-            continue
-        for suffix, host in _HOST_SUFFIXES.items():
-            if hostname.endswith(suffix):
-                return host
+        if (host := guess_host(url)) is not Host.GENERIC:
+            return host
+    return Host.GENERIC
+
+
+def guess_host(url: str) -> Host:
+    try:
+        hostname = (urlsplit(url).hostname or "").removesuffix(".")
+    except ValueError:
+        return Host.GENERIC
+    for suffix, host in _HOST_SUFFIXES.items():
+        if hostname.endswith(suffix):
+            return host
     return Host.GENERIC

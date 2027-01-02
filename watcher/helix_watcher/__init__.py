@@ -1,3 +1,6 @@
-"""Helix watcher: notices when a small live site breaks and says why, from GitHub Actions."""
+"""Helix's engine: says whether a live site is broken, and why.
 
-__version__ = "2.0.0"
+The website calls `web.check_address`. The `helix` command and the GitHub Action use `cli`.
+"""
+
+__version__ = "2.1.0"

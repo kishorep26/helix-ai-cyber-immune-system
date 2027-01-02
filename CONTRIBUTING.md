@@ -1,45 +1,18 @@
 # Contributing to Helix
 
-Thank you for your interest in contributing to HELIX! We welcome contributions from the community.
+Found a site that Helix gets wrong? [Open an issue](https://github.com/kishorep26/helix/issues) with
+the address, what Helix said and what was really the case. Leave out anything secret.
 
-## How to Contribute
+For a change to the code:
 
-### Reporting Issues
+1. Make a branch and keep the change small.
+2. Add a test that fails without the change.
+3. Run the checks of the part you changed. The README lists them under
+   [Run and test it locally](README.md#run-and-test-it-locally).
+4. Open a pull request that says what changes for the people who use Helix.
 
-- Check existing issues before creating a new one
-- Provide detailed information about the bug or feature request
-- Include steps to reproduce for bugs
-- Specify your environment (OS, Python and Node.js versions, etc.)
+A new rule for a cause needs evidence: an answer recorded from a real site, or a page where the host
+documents the signal. Put it in `watcher/tests/fixtures/` and name the source there.
 
-### Pull Requests
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/AmazingFeature`)
-3. Make your changes
-4. Test your changes thoroughly
-5. Commit with clear messages (`git commit -m 'Add some AmazingFeature'`)
-6. Push to your branch (`git push origin feature/AmazingFeature`)
-7. Open a Pull Request
-
-### Code Standards
-
-- Follow the existing code style
-- Write clear, commented code
-- Include tests for new features
-- Update documentation as needed
-- Ensure all tests pass before submitting
-
-### Development Setup
-
-```bash
-npm install
-npm run dev
-```
-
-## Code of Conduct
-
-Be respectful and constructive in all interactions.
-
-## Questions?
-
-Feel free to open an issue for any questions!
+Never weaken the tests in `test_guard.py`, `test_hosted.py` and `test_hostile.py`. They keep strangers
+from using Helix against somebody else.

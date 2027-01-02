@@ -3,6 +3,9 @@
 An incident can land in a public issue, so this errs towards removing too much. It is a net, not
 a guarantee: a secret in an unknown format under an unremarkable name can still slip through,
 which is why only a short excerpt of a response is ever posted.
+
+Strangers choose the text, and nothing can interrupt a pattern at work, so no pattern may have two
+ways to match the same characters: the tries multiply.
 """
 
 from __future__ import annotations
@@ -12,6 +15,11 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit, urlunsplit
 
 HIDDEN = "[hidden]"
+MAX_ADDRESS_CHARS = 2000
+#: How much of any other header is searched for secrets, and how much is kept. What is searched is
+#: longer, so that a secret at the cut is still recognised.
+MAX_HEADER_CHARS = 600
+MAX_KEPT_HEADER_CHARS = 300
 
 #: Response headers worth keeping. Everything else is dropped, cookies above all.
 KEPT_HEADERS = frozenset(
@@ -58,7 +66,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)([?&](?:key|sig|code|auth|pass)=)[^\s&\"'<>]+"), rf"\1{HIDDEN}"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9+/._~=-]{8,}"), rf"\1 {HIDDEN}"),
     # Tokens with a recognisable shape.
-    (re.compile(r"\beyJ[\w-]{5,}\.[\w-]{5,}(?:\.[\w-]*)?"), HIDDEN),
+    (re.compile(r"(?<![\w-])eyJ[\w-]{5,}\.[\w-]{5,}(?:\.[\w-]*)?"), HIDDEN),
     (
         re.compile(
             r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|sk_|pk_|rk_|gsk_|hf_|npg_|napi_|rnd_|vc[a-z]_"
@@ -73,7 +81,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # <password>value</password>, and the tables that debug pages show settings in.
     (
         re.compile(
-            rf"(?i)(\b{_SECRET_NAME}(?:>|(?:\s*</?\w{{1,20}}[^<>]{{0,200}}>){{1,6}})\s*)"
+            rf"(?i)(\b{_SECRET_NAME}(?:>|(?:\s*</?\w[^<>]{{0,200}}>){{1,6}})\s*)"
             r"[^\s<>][^<>]*"
         ),
         rf"\1{HIDDEN}",
@@ -108,5 +116,9 @@ def keep_headers(headers: Mapping[str, str]) -> dict[str, str]:
     for name, value in headers.items():
         lower = name.lower()
         if lower in KEPT_HEADERS:
-            kept[lower] = redact_url(value) if lower == "location" else redact(value)[:300]
+            # Cut first as well: a header can hold 64 KB, and searching that for secrets is slow.
+            if lower == "location":
+                kept[lower] = redact_url(value[:MAX_ADDRESS_CHARS])
+            else:
+                kept[lower] = redact(value[:MAX_HEADER_CHARS])[:MAX_KEPT_HEADER_CHARS]
     return kept

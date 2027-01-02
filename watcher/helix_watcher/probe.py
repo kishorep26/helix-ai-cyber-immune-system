@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import errno
 import http.client
-import ipaddress
+import io
 import json
+import os
 import re
 import socket
 import ssl
@@ -23,12 +24,15 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from functools import lru_cache, partial
 from http.cookiejar import CookieJar
+from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 from urllib.request import Request
 
-from helix_watcher import __version__
+from helix_watcher import __version__, guard
 from helix_watcher.config import Check, JsonScalar
+from helix_watcher.guard import Hosted
 from helix_watcher.redact import keep_headers, redact, redact_url
 
 #: As many as browsers follow.
@@ -37,6 +41,8 @@ MAX_REDIRECTS = 20
 MAX_BODY_BYTES = 1024 * 1024
 #: How much of it, with secrets removed, the cause rules may look at.
 MAX_KEPT_CHARS = 64 * 1024
+#: The same in hosted mode. Looking for secrets costs processor time, which strangers could use up.
+MAX_KEPT_CHARS_HOSTED = 16 * 1024
 
 #: Encodings a page may name. Python knows many more, some of them slow or not for text.
 _CHARSET = re.compile(
@@ -46,6 +52,19 @@ _CHARSET = re.compile(
 #: Compression that browsers understand and the standard library does not.
 _UNREADABLE = re.compile(r"\b(?:br|zstd|compress)\b")
 _META_CHARSET = re.compile(rb"<meta[^>]{0,200}charset=[\"']?([\w-]{1,40})", re.I)
+
+#: How much may come in for one response altogether. The rest is for headers and the bookkeeping
+#: of a body sent in pieces.
+MAX_RECEIVED_BYTES = MAX_BODY_BYTES + 512 * 1024
+#: Each piece counts as at least this much, because handling it takes time too.
+_MIN_PIECE = 64
+#: Hosted mode allows less. Each part of an answer costs processor time, also parts that are then
+#: thrown away, and a site can multiply that with redirects.
+MAX_BODY_BYTES_HOSTED = 256 * 1024
+MAX_HEADER_BYTES_HOSTED = 64 * 1024
+MAX_COOKIE_CHARS_HOSTED = 4096
+#: How many addresses of one name are tried in hosted mode.
+_MAX_ADDRESSES = 4
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 
@@ -58,6 +77,10 @@ class ErrorKind(StrEnum):
     TIMEOUT = "timeout"
     REDIRECT = "redirect"
     BAD_RESPONSE = "bad_response"
+    #: Helix refused to open the address. This says nothing about the site.
+    NOT_ALLOWED = "not_allowed"
+    #: Something visitors can do and Helix cannot, which says nothing about the site either.
+    NOT_POSSIBLE = "not_possible"
 
 
 class Step(StrEnum):
@@ -100,6 +123,10 @@ class Observation:
     mismatches: tuple[str, ...] = ()
     #: Why the content could not be compared, when nothing else was wrong.
     unsure: str | None = None
+    #: How long each step took, over all redirects. Adds up to `seconds`.
+    timings: Mapping[Step, float] = field(default_factory=dict)
+    #: Made for a visitor of the website, who has no helix.yml and no runner to read about.
+    hosted: bool = False
 
     @property
     def ok(self) -> bool:
@@ -121,6 +148,7 @@ class _Facts:
     """Filled in as the probe advances, so a failure keeps what was learned before it."""
 
     url: str
+    redirected: bool = False
     step: Step = Step.DNS
     status: int | None = None
     headers: dict[str, str] = field(default_factory=dict)
@@ -131,6 +159,15 @@ class _Facts:
     expires: datetime | None = None
     #: Kept for the redirects of one probe. Some sites send everyone round until a cookie is back.
     cookies: CookieJar = field(default_factory=CookieJar)
+    spent: dict[Step, float] = field(default_factory=lambda: dict.fromkeys(Step, 0.0))
+    _since: float = field(default_factory=time.monotonic)
+
+    def enter(self, step: Step) -> None:
+        """Go on to a step. The time since the last call belongs to the step that ends here."""
+        now = time.monotonic()
+        self.spent[self.step] += now - self._since
+        self._since = now
+        self.step = step
 
 
 class _ProbeFailed(Exception):
@@ -151,22 +188,30 @@ class _Deadline:
         return left
 
 
-def probe(check: Check) -> Observation:
-    """Run a check once. Network trouble is a result, never an exception."""
+def probe(check: Check, hosted: Hosted | None = None) -> Observation:
+    """Run a check once. Network trouble is a result, never an exception.
+
+    `hosted` holds the rules for addresses that strangers ask for. Without it, the check comes
+    from the owner of the machine, and only private addresses are refused.
+    """
+    limit = check.timeout
+    if hosted is not None:
+        if check.method != "GET" or check.body is not None or check.allow_private:
+            raise ValueError("hosted mode sends plain GET requests to public addresses only")
+        limit = min(limit, hosted.try_seconds(check.url))
     started_at = datetime.now(UTC)
-    start = time.monotonic()
     facts = _Facts(url=check.url)
     error: ProbeError | None = None
     try:
-        _follow(check, facts, _Deadline(check.timeout))
+        _follow(check, facts, _Deadline(limit), hosted)
     except _ProbeFailed as exc:
         error = ProbeError(exc.kind, facts.step, redact(str(exc)), exc.code)
     except TimeoutError:
-        message = f"no answer within {check.timeout:g} s"
+        message = f"no answer within {round(limit, 1):g} s"
         if facts.step is Step.BODY:
-            message = f"the response was not complete within {check.timeout:g} s"
+            message = f"the response was not complete within {round(limit, 1):g} s"
         error = ProbeError(ErrorKind.TIMEOUT, facts.step, message)
-    seconds = time.monotonic() - start
+    facts.enter(facts.step)
     text, doubt = _read_text(facts.body, facts.headers)
     mismatches: list[str] = []
     unsure = None
@@ -176,16 +221,17 @@ def probe(check: Check) -> Observation:
         if doubt is None:
             mismatches += content
         elif content and not mismatches:
-            unsure = f"the content could not be compared with helix.yml: {doubt}"
+            expected = "helix.yml" if hosted is None else "what was expected"
+            unsure = f"the content could not be compared with {expected}: {doubt}"
     return Observation(
         url=redact_url(check.url),
         method=check.method,
         started_at=started_at,
-        seconds=seconds,
-        final_url=redact_url(facts.url),
+        seconds=sum(facts.spent.values()),
+        final_url=redact_url(facts.url[: guard.MAX_URL_CHARS]),
         status=facts.status,
         headers=keep_headers(facts.headers),
-        body=redact(text[:MAX_KEPT_CHARS]),
+        body=redact(text[: MAX_KEPT_CHARS if hosted is None else MAX_KEPT_CHARS_HOSTED]),
         addresses=facts.addresses,
         tls_version=facts.tls_version,
         certificate_issuer=facts.issuer,
@@ -193,6 +239,8 @@ def probe(check: Check) -> Observation:
         error=error,
         mismatches=tuple(redact(m) for m in mismatches),
         unsure=unsure,
+        timings=facts.spent,
+        hosted=hosted is not None,
     )
 
 
@@ -231,7 +279,10 @@ def _read_text(body: bytes, headers: Mapping[str, str]) -> tuple[str, str | None
 def compare_status(check: Check, status: int) -> list[str]:
     if status in check.expect_status:
         return []
-    return [f"status {status}, expected {' or '.join(str(s) for s in check.expect_status)}"]
+    expected = " or ".join(str(s) for s in check.expect_status)
+    if len(check.expect_status) > 10:
+        expected = f"{min(check.expect_status)} to {max(check.expect_status)}"
+    return [f"status {status}, expected {expected}"]
 
 
 def compare_body(check: Check, body: str) -> list[str]:
@@ -278,25 +329,39 @@ def _show(value: object) -> str:
     return text if len(text) <= 80 else text[:77] + "..."
 
 
-def _follow(check: Check, facts: _Facts, deadline: _Deadline) -> None:
+def _follow(check: Check, facts: _Facts, deadline: _Deadline, hosted: Hosted | None) -> None:
     """Send the request, following redirects unless the redirect itself is expected."""
     method, body = check.method, check.body
-    first_host = urlsplit(check.url).hostname
-    for _ in range(MAX_REDIRECTS + 1):
-        other_host = urlsplit(facts.url).hostname != first_host
-        _request(facts, method, body, check.body_type, deadline, public_only=other_host)
+    # A settings file was checked when it was read. A stranger's address is only checked below.
+    first_host = urlsplit(check.url).hostname if hosted is None else None
+    max_redirects = MAX_REDIRECTS if hosted is None else hosted.max_redirects
+    seen: set[tuple[str, frozenset[str]]] = set()
+    for _ in range(max_redirects + 1):
+        seen.add((facts.url, frozenset(cookie.name for cookie in facts.cookies)))
+        if hosted is not None:
+            try:
+                hosted.vet_url(facts.url)
+            except guard.NotAllowed as exc:
+                raise _refusal(facts, str(exc), redirected=facts.redirected) from None
+        # The setting covers the host that the settings file names, not where it redirects to.
+        private_ok = check.allow_private and urlsplit(facts.url).hostname == first_host
+        _request(
+            facts, method, body, check.body_type, deadline, private_ok=private_ok, hosted=hosted
+        )
         target = facts.headers.get("location")
         if facts.status not in _REDIRECTS or facts.status in check.expect_status or not target:
             return
         # Browsers accept an address with spaces or plain UTF-8 in it, so visitors get there.
         target = quote(target.encode("latin-1", "replace"), safe=string.punctuation)
-        next_url = urljoin(facts.url, target)
         try:
+            next_url = urljoin(facts.url, target)
             parts = urlsplit(next_url)
             usable = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
         except ValueError:
             usable = False
-        if not usable:
+            if hosted is not None:
+                raise _refusal(facts, guard.NOT_AN_ADDRESS, redirected=True) from None
+        if not usable and hosted is None:  # the rules for hosted mode say more about what is wrong
             raise _ProbeFailed(ErrorKind.REDIRECT, "redirected to an address that is not valid")
         if facts.status == 303 or (facts.status in (301, 302) and method == "POST"):
             method, body = "GET", None
@@ -306,7 +371,22 @@ def _follow(check: Check, facts: _Facts, deadline: _Deadline) -> None:
                 "redirected to another host; the request body was not sent there",
             )
         facts.url = next_url
-    raise _ProbeFailed(ErrorKind.REDIRECT, f"more than {MAX_REDIRECTS} redirects")
+        facts.redirected = True
+    if hosted is None:
+        raise _ProbeFailed(ErrorKind.REDIRECT, f"more than {max_redirects} redirects")
+    if (facts.url, frozenset(cookie.name for cookie in facts.cookies)) in seen:
+        raise _ProbeFailed(ErrorKind.REDIRECT, "the site redirects in a circle")
+    raise _ProbeFailed(
+        ErrorKind.NOT_POSSIBLE,
+        f"the site uses more than {max_redirects} redirects, and Helix does not follow more",
+    )
+
+
+def _refusal(facts: _Facts, reason: str, *, redirected: bool) -> _ProbeFailed:
+    facts.addresses = ()
+    if redirected:
+        reason = f"the site redirects to an address that Helix does not open: {reason}"
+    return _ProbeFailed(ErrorKind.NOT_ALLOWED, reason)
 
 
 def _request(
@@ -316,7 +396,8 @@ def _request(
     body_type: str | None,
     deadline: _Deadline,
     *,
-    public_only: bool,
+    private_ok: bool,
+    hosted: Hosted | None,
 ) -> None:
     parts = urlsplit(facts.url)
     host = parts.hostname or ""
@@ -324,20 +405,35 @@ def _request(
     facts.status, facts.headers, facts.body = None, {}, b""
     facts.tls_version, facts.issuer, facts.expires = None, None, None
 
-    facts.step = Step.DNS
+    facts.enter(Step.DNS)
     facts.addresses = _resolve(host, port, deadline)
-    if public_only and not all(ipaddress.ip_address(a).is_global for a in facts.addresses):
-        # A hijacked site must not be able to point the watcher at the runner's own network.
-        raise _ProbeFailed(ErrorKind.REDIRECT, "redirected to a private network address")
+    if hosted is not None:
+        if not all(guard.is_public(a) for a in facts.addresses):
+            raise _refusal(facts, guard.NOT_PUBLIC, redirected=facts.redirected)
+        usable = tuple(a for a in facts.addresses if ":" not in a)
+        if facts.addresses and not usable:
+            raise _ProbeFailed(ErrorKind.NOT_POSSIBLE, "Helix cannot reach IPv6-only sites")
+        facts.addresses = usable[:_MAX_ADDRESSES]
+        hosted.vet_addresses(facts.url, facts.addresses)
+    elif not private_ok and not all(guard.is_public(a) for a in facts.addresses):
+        facts.addresses = ()  # an issue can be public, so it does not say where this led
+        if facts.redirected:
+            # A hijacked site must not be able to point the watcher at the runner's own network.
+            raise _ProbeFailed(ErrorKind.REDIRECT, "redirected to a private network address")
+        raise _ProbeFailed(
+            ErrorKind.NOT_ALLOWED,
+            "the address leads to a private network. If that is meant to be, add "
+            "'allow_private: true' to this site in helix.yml",
+        )
 
-    facts.step = Step.CONNECT
+    facts.enter(Step.CONNECT)
     sock = _connect(facts.addresses, port, deadline)
     try:
         if parts.scheme == "https":
-            facts.step = Step.TLS
+            facts.enter(Step.TLS)
             sock = _secure(sock, host, facts, deadline)
-        facts.step = Step.RESPONSE
-        _exchange(sock, facts, method, body, body_type, deadline)
+        facts.enter(Step.RESPONSE)
+        _exchange(sock, facts, method, body, body_type, deadline, hosted)
     finally:
         sock.close()
 
@@ -388,9 +484,18 @@ def _connect(addresses: tuple[str, ...], port: int, deadline: _Deadline) -> sock
     )
 
 
-def _secure(sock: socket.socket, host: str, facts: _Facts, deadline: _Deadline) -> ssl.SSLSocket:
+@lru_cache(maxsize=1)
+def _tls_settings(cert_file: str | None, cert_dir: str | None) -> ssl.SSLContext:
+    """Made once for the whole process, because reading all authorities costs more processor time
+    than the rest of a check. The arguments are what OpenSSL itself reads, so a change is noticed.
+    """
     context = ssl.create_default_context()
     context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+def _secure(sock: socket.socket, host: str, facts: _Facts, deadline: _Deadline) -> ssl.SSLSocket:
+    context = _tls_settings(os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
     sock.settimeout(deadline.left())
     try:
         secure = context.wrap_socket(sock, server_hostname=host)
@@ -423,6 +528,51 @@ def _certificate_facts(sock: ssl.SSLSocket) -> tuple[str | None, datetime | None
     )
 
 
+class _TooMuch(http.client.HTTPException):
+    pass
+
+
+class _Metered(io.RawIOBase):
+    """Passes on what a socket receives, up to a limit, `left`.
+
+    The deadline alone would let a server keep this machine busy until then, with headers or
+    "100 Continue" answers that never end.
+    """
+
+    def __init__(self, source: io.RawIOBase, left: int) -> None:
+        self._source = source
+        self.left = left
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int | None:
+        count: int | None = self._source.readinto(buffer)
+        self.left -= max(count or 0, _MIN_PIECE)
+        if self.left < 0:
+            raise _TooMuch
+        return count
+
+    def close(self) -> None:
+        self._source.close()
+        super().close()
+
+
+class _Response(http.client.HTTPResponse):
+    def __init__(self, allowed: int, sock: socket.socket, *args: Any, **options: Any) -> None:
+        super().__init__(sock, *args, **options)
+        unmetered = self.fp
+        self.meter = _Metered(sock.makefile("rb", buffering=0), allowed)
+        self.fp = io.BufferedReader(self.meter)
+        unmetered.close()
+
+    def _read_status(self) -> tuple[str, int, str]:
+        """The library skips "100 Continue" and takes other early hints for the answer itself."""
+        version, status, reason = super()._read_status()  # type: ignore[misc]
+        hint = 100 < status < 200 and status != http.client.SWITCHING_PROTOCOLS
+        return version, http.client.CONTINUE if hint else status, reason
+
+
 def _exchange(
     sock: socket.socket,
     facts: _Facts,
@@ -430,15 +580,18 @@ def _exchange(
     body: bytes | None,
     body_type: str | None,
     deadline: _Deadline,
+    hosted: Hosted | None,
 ) -> None:
     parts = urlsplit(facts.url)
     host = parts.netloc.rpartition("@")[2]
     connection = http.client.HTTPConnection(host)
     connection.sock = sock
+    received = MAX_RECEIVED_BYTES if hosted is None else MAX_HEADER_BYTES_HOSTED
+    connection.response_class = partial(_Response, received)  # type: ignore[assignment]
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     headers = {
         "Host": host,
-        "User-Agent": f"helix-watcher/{__version__}",
+        "User-Agent": f"helix-watcher/{__version__}" + (f" (+{hosted.contact})" if hosted else ""),
         "Accept": "*/*",
         "Accept-Encoding": "identity",
         "Cache-Control": "no-cache",
@@ -449,7 +602,8 @@ def _exchange(
     # The cookie jar of the standard library decides which cookies may go to which address.
     request = Request(facts.url)
     facts.cookies.add_cookie_header(request)
-    if cookie := request.get_header("Cookie"):
+    cookie = request.get_header("Cookie")
+    if cookie and (hosted is None or len(cookie) <= MAX_COOKIE_CHARS_HOSTED):
         headers["Cookie"] = cookie
 
     # A socket timeout restarts with every byte, so a slow drip could last for ever. This ends
@@ -474,9 +628,17 @@ def _exchange(
         facts.status = response.status
         for name, value in response.getheaders():
             facts.headers.setdefault(name.lower(), value)
-        facts.step = Step.BODY
-        facts.body = response.read(MAX_BODY_BYTES)
-        ended_early = bool(response.length) and len(facts.body) < MAX_BODY_BYTES
+        facts.enter(Step.BODY)
+        most = MAX_BODY_BYTES
+        if hosted is not None:
+            if facts.status in _REDIRECTS and "location" in facts.headers:
+                return  # nobody sees the text of a redirect
+            most = MAX_BODY_BYTES_HOSTED
+            assert isinstance(response, _Response)
+            # A quarter more for the bookkeeping of a body sent in pieces.
+            response.meter.left = most + most // 4
+        facts.body = response.read(most)
+        ended_early = bool(response.length) and len(facts.body) < most
     except TimeoutError:
         raise
     except (OSError, http.client.HTTPException, ValueError) as exc:
@@ -485,6 +647,10 @@ def _exchange(
         kind = ErrorKind.CONNECTION if isinstance(exc, OSError) else ErrorKind.BAD_RESPONSE
         detail = (isinstance(exc, OSError) and exc.strerror) or type(exc).__name__
         message = "the server closed the connection without a complete answer"
+        if isinstance(exc, _TooMuch):
+            raise _ProbeFailed(
+                kind, "the server sent far more data than belongs to one answer"
+            ) from None
         raise _ProbeFailed(kind, f"{message}: {detail}") from None
     finally:
         timer.cancel()

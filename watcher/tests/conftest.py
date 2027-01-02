@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import ipaddress
 import json
+import socket
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -109,3 +112,56 @@ class FakeTracker:
 @pytest.fixture
 def tracker() -> FakeTracker:
     return FakeTracker()
+
+
+class Internet:
+    """Stands in for name servers and the network, and counts what the probe asks of both.
+
+    Names get the prepared answers, the last one for ever. Connections to a routed address end at
+    a server on this machine and all others are refused, so no test can reach the real network.
+    It works below `socket.create_connection`, so no way of connecting escapes the count.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.names: dict[str, list[list[str]]] = {}
+        self.routes: dict[tuple[str, int], int] = {}
+        self.lookups: list[str] = []
+        self.attempts: list[tuple[str, int]] = []
+        self._getaddrinfo = socket.getaddrinfo
+        self._connect = socket.socket.connect
+        monkeypatch.setattr(socket, "getaddrinfo", self._look_up)
+        monkeypatch.setattr(socket.socket, "connect", lambda s, to: self._open(s, to))
+
+    def site(self, name: str, address: str, local_port: int, port: int = 80) -> None:
+        self.names[name] = [[address]]
+        self.routes[address, port] = local_port
+
+    def _look_up(self, host: str, port: int, family: int = 0, type: int = 0, *rest: Any) -> Any:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            self.lookups.append(host)
+        if host not in self.names:
+            # Real systems read 127.1 and 0x7f000001 as addresses too. That needs no name server.
+            return self._getaddrinfo(host, port, family, type, 0, socket.AI_NUMERICHOST)
+        answers = self.names[host]
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if not answer:
+            raise socket.gaierror(socket.EAI_NONAME, "not known")
+        return [
+            (socket.AF_INET6, type, 6, "", (a, port, 0, 0))
+            if ":" in a
+            else (socket.AF_INET, type, 6, "", (a, port))
+            for a in answer
+        ]
+
+    def _open(self, sock: socket.socket, to: Any) -> None:
+        self.attempts.append((to[0], to[1]))
+        if (to[0], to[1]) not in self.routes:
+            raise ConnectionRefusedError(61, "Connection refused")
+        self._connect(sock, ("127.0.0.1", self.routes[to[0], to[1]]))
+
+
+@pytest.fixture
+def internet(monkeypatch: pytest.MonkeyPatch) -> Internet:
+    return Internet(monkeypatch)

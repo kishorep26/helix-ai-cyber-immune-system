@@ -1,70 +1,36 @@
-"""Anonymous visitor identity for the public demo.
-
-There are no accounts, so each browser gets a random visitor id in an HMAC-signed, HttpOnly
-cookie. In public mode every incident belongs to the visitor who injected it: visitors only see,
-stream and approve/reject their own incidents, and quotas are counted per visitor and per
-(salted, hashed) client IP. Outside public mode this module is inert and everything is shared.
-"""
+"""Who is asking: the one place that knows which header to believe."""
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import secrets
+import ipaddress
 
-from fastapi import Request, Response
+from fastapi import Request
 
-from helix.config import Settings
-
-COOKIE = "helix_vid"
-COOKIE_MAX_AGE_S = 30 * 24 * 3600
+#: Vercel replaces this header with the address that connected to it, so a visitor cannot choose
+#: it: https://vercel.com/docs/headers/request-headers
+PLATFORM_HEADER = "x-forwarded-for"
 
 
-def _mac(value: str, secret: str) -> str:
-    return hmac.new(secret.encode(), value.encode(), hashlib.sha256).hexdigest()[:32]
+def visitor_network(request: Request, production: bool) -> str | None:
+    """The network a visitor is counted by, or None when it is not known.
 
-
-def sign(visitor_id: str, secret: str) -> str:
-    return f"{visitor_id}.{_mac(visitor_id, secret)}"
-
-
-def verify(token: str | None, secret: str) -> str | None:
-    if not token or "." not in token:
+    Of an IPv6 address only the first 48 bits count. One home or office gets up to that many
+    networks, and a free tunnel does too, so anything narrower would give one person the checks of
+    65,536 visitors. Some phone networks are counted together this way, as they are over IPv4.
+    """
+    if production:
+        # More than one value means that the platform does not do what its documentation says.
+        # Then nobody knows which one to believe, and the caller refuses.
+        values = request.headers.getlist(PLATFORM_HEADER)
+        text = values[0].strip() if len(values) == 1 else ""
+    else:
+        text = request.client.host if request.client else ""
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
         return None
-    visitor_id, mac = token.rsplit(".", 1)
-    if len(visitor_id) != 32 or not hmac.compare_digest(mac, _mac(visitor_id, secret)):
-        return None
-    return visitor_id
-
-
-def resolve_visitor(request: Request, response: Response, settings: Settings) -> str | None:
-    if not settings.public_mode:
-        return None
-    secret = settings.session_secret or ""
-    visitor_id = verify(request.cookies.get(COOKIE), secret)
-    if visitor_id is None:
-        visitor_id = secrets.token_hex(16)
-        proto = request.headers.get("x-forwarded-proto", request.url.scheme)
-        response.set_cookie(
-            COOKIE,
-            sign(visitor_id, secret),
-            max_age=COOKIE_MAX_AGE_S,
-            httponly=True,
-            samesite="lax",
-            secure=proto == "https",
-            path="/",
-        )
-    return visitor_id
-
-
-def client_hash(request: Request, settings: Settings) -> str | None:
-    """Salted hash of the client IP (raw IPs are never stored)."""
-    ip: str | None = None
-    if settings.trust_proxy_headers:
-        forwarded = request.headers.get("x-forwarded-for")
-        ip = forwarded.split(",")[0].strip() if forwarded else request.headers.get("x-real-ip")
-    if not ip and request.client is not None:
-        ip = request.client.host
-    if not ip:
-        return None
-    return _mac(ip, settings.session_secret or "helix")
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is None:
+            return str(ipaddress.ip_network((int(ip), 48), strict=False))
+        ip = ip.ipv4_mapped
+    return str(ip)

@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://helix-tau-taupe.vercel.app/sitemap.xml

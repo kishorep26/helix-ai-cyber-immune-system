@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <title>Helix</title>
+  <desc>Five checks in a row. One of them failed.</desc>
+  <style>.i{fill:#12231B}.f{fill:#A3211B}@media (prefers-color-scheme:dark){.i{fill:#DCE6DD}.f{fill:#FF8A75}}</style>
+  <path class="i" d="M1 1h2v14h-2z"/>
+  <path class="i" d="M4 1h2v14h-2z"/>
+  <path class="i" d="M7 1h2v14h-2z"/>
+  <path class="f" d="M10 10h2v5h-2z"/>
+  <path class="i" d="M13 1h2v14h-2z"/>
+</svg>

@@ -22,3 +22,18 @@ sites:
           status: ok
           checks.database: true # dots reach into nested fields
         timeout: 20 # seconds; 30 by default, 120 on Render, whose free apps wake slowly
+
+  # Helix refuses addresses inside a private network, also when a public name leads to one.
+  # If your own runner should check such a site, say so for that site. Redirects from it to
+  # other private hosts are still refused.
+  #
+  # - name: My intranet
+  #   allow_private: true
+  #   checks:
+  #     - http://intranet.example.com/
+
+# After a try without an answer, Helix asks these addresses whether its own network works.
+# Change them only when Helix runs where the default ones, at Google and Cloudflare, are blocked.
+#
+# control_urls:
+#   - http://status.example.com/
