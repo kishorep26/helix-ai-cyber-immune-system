@@ -13,9 +13,9 @@ from datetime import datetime
 import pytest
 
 from helix_watcher import web
-from helix_watcher.guard import Hosted
+from helix_watcher.guard import Hosted, NotAllowed
 from helix_watcher.probe import Observation
-from helix_watcher.web import WebResult, check_address
+from helix_watcher.web import WebResult, check_address, full_address
 from tests.conftest import GOOD, TIMEOUT, Internet, Pauses, no_response
 from tests.test_guard import PUBLIC
 from tests.test_probe import serve
@@ -92,6 +92,34 @@ def test_one_failed_try_is_never_an_outage(
         result, _ = check("http://shop.example/")
         assert (result["verdict"], result["failed_tries"]) == (verdict, failed)
     assert "failed at first" in (result["note"] or "")
+
+
+def test_a_site_that_was_broken_has_to_answer_twice(
+    online: Internet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good = replace(GOOD, hosted=True)
+    bad = replace(good, status=503, mismatches=("status 503, expected 200",))
+    for answers, verdict, note in (
+        ([good, good], "working", None),
+        ([good, bad], "broken", "passes on some tries and fails on others"),
+        ([bad, good], "broken", "passes on some tries and fails on others"),
+        ([bad, bad], "broken", "failed twice, 3 seconds apart"),
+    ):
+        left = iter(answers)
+        monkeypatch.setattr(web, "probe", lambda c, h, left=left: next(left))
+        result = check_address("http://shop.example/", HOSTED, had_incident=True, sleep=Pauses())
+        assert (result["verdict"], result["note"], result["tries"]) == (verdict, note, 2)
+
+
+def test_the_full_address_is_what_would_be_opened(online: Internet, port: int) -> None:
+    online.site("shop.example", PUBLIC, port)
+    url = full_address(" http://SHOP.example/ok#part ", HOSTED)
+    assert url == "http://shop.example/ok" == check(url)[0]["address"]
+    assert full_address("shop.example", HOSTED) == "https://shop.example/"
+    assert full_address("shop.example/?a=b", HOSTED) == "https://shop.example/?a=b"
+    for address in ("http://127.0.0.1/", "ftp://a.example/", "https://helix.example/", "localhost"):
+        with pytest.raises(NotAllowed):
+            full_address(address, HOSTED)
 
 
 def test_without_a_network_of_its_own_helix_blames_nobody(internet: Internet) -> None:

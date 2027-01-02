@@ -87,12 +87,28 @@ class WebResult(TypedDict):
     checked_at: str
 
 
+def full_address(address: str, hosted: Hosted) -> str:
+    """What `check_address` would open for this text, or NotAllowed. Sends nothing.
+
+    For a caller that keeps an address to check it again. Secrets in it are not hidden.
+    """
+    url, _ = _read_address(address)
+    hosted.vet_url(url)
+    return url
+
+
 def check_address(
-    address: str, hosted: Hosted, *, sleep: Callable[[float], None] = time.sleep
+    address: str,
+    hosted: Hosted,
+    *,
+    had_incident: bool = False,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> WebResult:
     """Check an address that anyone may have typed. Never raises because of what was typed.
 
     Takes up to `hosted.seconds_in_total`, or `wake_seconds_in_total` for a free Render service.
+    For a site that was broken before (`had_incident`) one good answer is not enough: it has to
+    answer twice in a row to be called working.
     """
     try:
         url, assumed_https = _read_address(address)
@@ -120,6 +136,7 @@ def check_address(
             Control(DEFAULT_CONTROL_URLS, ask_control),
             ask=ask,
             sleep=sleep,
+            had_incident=had_incident,
             pauses=(hosted.retry_pause,),
         )
     except Exception as exc:  # a fault in Helix must not look like one of the site
@@ -172,7 +189,8 @@ def _from_check(result: CheckResult, hosted: Hosted, assumed_https: bool) -> Web
         next_step = _LOOK_YOURSELF
     elif cause is not None:
         verdict, summary, next_step = "broken", cause.summary, cause.next_step
-        note = f"failed twice, {hosted.retry_pause:g} seconds apart"
+        # The engine has a note of its own when only one of the two tries failed.
+        note = note or f"failed twice, {hosted.retry_pause:g} seconds apart"
         if assumed_https and cause.name in (
             CauseName.CONNECTION_FAILED,
             CauseName.CERTIFICATE,
