@@ -484,6 +484,9 @@ def _connect(addresses: tuple[str, ...], port: int, deadline: _Deadline) -> sock
     )
 
 
+_one_at_a_time = threading.Lock()
+
+
 @lru_cache(maxsize=1)
 def _tls_settings(cert_file: str | None, cert_dir: str | None) -> ssl.SSLContext:
     """Made once for the whole process, because reading all authorities costs more processor time
@@ -495,7 +498,9 @@ def _tls_settings(cert_file: str | None, cert_dir: str | None) -> ssl.SSLContext
 
 
 def _secure(sock: socket.socket, host: str, facts: _Facts, deadline: _Deadline) -> ssl.SSLSocket:
-    context = _tls_settings(os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
+    # Without this, checks that start together would each read the authorities.
+    with _one_at_a_time:
+        context = _tls_settings(os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
     sock.settimeout(deadline.left())
     try:
         secure = context.wrap_socket(sock, server_hostname=host)

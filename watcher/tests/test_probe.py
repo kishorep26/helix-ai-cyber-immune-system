@@ -14,6 +14,7 @@ import threading
 import time
 import zlib
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
@@ -338,6 +339,27 @@ def test_certificates(
         else:
             assert seen.error is not None
             assert (seen.error.kind, seen.error.code) == (ErrorKind.CERTIFICATE, code)
+
+
+def test_checks_that_start_together_read_the_authorities_once(
+    port: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ten at a time made that the most expensive part of a whole round of checks."""
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))  # so that nothing is remembered yet
+    made = []
+    create = ssl.create_default_context
+
+    def slowly() -> ssl.SSLContext:
+        made.append(1)
+        time.sleep(0.05)
+        return create()
+
+    monkeypatch.setattr(ssl, "create_default_context", slowly)
+    check = local_check("test", f"https://127.0.0.1:{port}/", 5)
+    with ThreadPoolExecutor(10) as pool:
+        seen = list(pool.map(probe, [check] * 10))
+    assert {s.error.kind for s in seen if s.error} == {ErrorKind.TLS}
+    assert len(made) == 1
 
 
 @pytest.mark.parametrize(
