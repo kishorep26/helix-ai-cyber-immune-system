@@ -87,10 +87,8 @@ export interface About {
 }
 
 export interface OptOut {
-  host: string;
   /** Helix found a clear wish in the file and followed it. */
   changed: boolean;
-  blocked: boolean;
   message: string;
 }
 
@@ -242,12 +240,7 @@ export async function optOut(
 ): Promise<{ ok: true; value: OptOut } | { ok: false; problem: Problem }> {
   return ask("/api/opt-out", post({ host }), SHORT_TIMEOUT_MS, (body) => {
     const raw = object(body);
-    return {
-      host: text(raw.host),
-      changed: raw.changed === true,
-      blocked: raw.blocked === true,
-      message: text(raw.message),
-    };
+    return { changed: raw.changed === true, message: text(raw.message) };
   });
 }
 
