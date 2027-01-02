@@ -11,6 +11,7 @@ import json
 import re
 import secrets
 import ssl
+import threading
 import time
 from collections.abc import Callable, Sequence
 from enum import Enum
@@ -83,13 +84,15 @@ def connect(host: str) -> http.client.HTTPConnection:
 
 
 _contexts: list[ssl.SSLContext] = []
+_one_at_a_time = threading.Lock()
 
 
 def _tls() -> ssl.SSLContext:
-    # Made once, because reading all the certificate authorities takes time.
-    if not _contexts:
-        _contexts.append(ssl.create_default_context())
-    return _contexts[0]
+    # Made once, also when ten alerts go out together: reading all the authorities takes time.
+    with _one_at_a_time:
+        if not _contexts:
+            _contexts.append(ssl.create_default_context())
+        return _contexts[0]
 
 
 def send(kind: str, secret: str, text: str, user_agent: str, connect: Connect = connect) -> Outcome:

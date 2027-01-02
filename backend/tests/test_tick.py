@@ -389,7 +389,7 @@ def test_a_site_that_works_every_other_time_stays_broken(
         return check(*args, **options, sleep=pause)
 
     monkeypatch.setattr(tick, "check_address", flapping)
-    watcher.tick()
+    assert watcher.tick().json()["checked"] == 1
     assert watcher.read(token)["state"] == "broken"
 
 
