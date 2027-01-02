@@ -29,3 +29,8 @@ it("uses colours and type sizes only through their names", () => {
   expect(css).not.toMatch(/font-size:\d/);
   expect(css).not.toContain("transition:all");
 });
+
+it("breaks long words from a checked site instead of widening the page", () => {
+  // `break-word` is not enough: it does not count when a grid measures its columns.
+  expect(read("styles/globals.css")).toContain(".result{overflow-wrap:anywhere}");
+});

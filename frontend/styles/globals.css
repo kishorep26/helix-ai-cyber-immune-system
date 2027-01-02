@@ -92,6 +92,8 @@ code,.mono{font-family:var(--mono);font-size:var(--t16);overflow-wrap:anywhere}
 /* Result */
 .result{margin-top:clamp(48px,6vw,80px);min-height:100vh}
 .verdict{font-size:clamp(var(--t44),7vw,var(--t68));line-height:1.1;letter-spacing:-.02em}
+/* Texts from a checked site can be one long word. It must not widen a column of the grid. */
+.result{overflow-wrap:anywhere}
 .about-what{margin-top:8px;font-size:var(--t22);line-height:1.4;overflow-wrap:anywhere}
 .reused{margin-top:16px;padding-left:12px;border-left:4px solid var(--second)}
 .refused{font-size:var(--t44);line-height:1.1}
