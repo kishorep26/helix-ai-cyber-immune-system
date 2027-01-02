@@ -36,7 +36,8 @@ REST_SECONDS = 12 * 60
 #: How often the schedule asks for a tick.
 ROUND_SECONDS = 30 * 60
 NO_DATA_SECONDS = 60 * 60
-#: Two silent checks count as one after the other only if they are no further apart than this.
+#: Two silent checks count as one after the other only if they are no further apart than this. A
+#: round that has no time for the second one gives it this long once more.
 SILENCE_SECONDS = NO_DATA_SECONDS
 ROBOTS_SECONDS = DAY
 #: A code can be typed for this long, and this many times.
@@ -58,9 +59,9 @@ _SCHEMA = (
     " expires_at REAL NOT NULL, end_told INTEGER NOT NULL DEFAULT 0,"
     " ended_by TEXT, next_due REAL NOT NULL,"
     " lease_until REAL NOT NULL DEFAULT 0, lease_holder TEXT, checked_at REAL, last_result TEXT,"
-    # When the last check met only silence, when the visitor paused the watch, and when robots.txt
-    # was last read.
-    " silent_at REAL, paused_at REAL, robots_at REAL NOT NULL DEFAULT 0)",
+    # When the last check met only silence and until when that counts, when the visitor paused the
+    # watch, and when robots.txt was last read.
+    " silent_at REAL, silent_until REAL, paused_at REAL, robots_at REAL NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS result (watch TEXT NOT NULL, at REAL NOT NULL,"
     " verdict TEXT NOT NULL, cause TEXT, status INTEGER, stopped_at TEXT, tries INTEGER NOT NULL,"
     " timings TEXT)",
@@ -119,6 +120,7 @@ class Due:
     #: The owner of the site has asked Helix to stay away.
     blocked: bool = False
     incident: Incident | None = None
+    #: When the site kept silent in the last check, if that still counts.
     silent_at: float | None = None
     robots_at: float = 0
 
@@ -214,6 +216,7 @@ class Watches:
         rows = self._transact(
             (
                 "UPDATE watch SET paused_at = coalesce(paused_at, ?), silent_at = NULL,"
+                " silent_until = NULL,"
                 " lease_until = 0, lease_holder = NULL WHERE id = ? AND expires_at > ?"
                 " RETURNING id",
                 (now, watch, now),
@@ -454,14 +457,15 @@ class Watches:
                 "SELECT w.id, w.address, w.host, w.expires_at, w.end_told,"
                 " EXISTS (SELECT 1 FROM blocked_host AS b"
                 " WHERE substr('.' || w.host, -length(b.host) - 1) = '.' || b.host),"
-                " i.id, i.opened_at, i.announced, w.silent_at,"
+                " i.id, i.opened_at, i.announced,"
+                " CASE WHEN w.silent_until >= ? THEN w.silent_at END,"
                 # Who watches the same address need not read the same file again.
                 " (SELECT max(r.robots_at) FROM watch AS r"
                 " WHERE r.address = w.address AND r.ended_by IS NULL)"
                 " FROM watch AS w"
                 " LEFT JOIN incident AS i ON i.watch = w.id AND i.closed_at IS NULL"
                 " WHERE w.lease_holder = ? ORDER BY w.next_due, w.id",
-                (holder,),
+                (now, holder),
             ),
         )
         return [_due(row, holder) for row in rows]
@@ -531,20 +535,32 @@ _LIVE_HERE = "(SELECT count(*) FROM watch WHERE expires_at > ? AND host = ?)"
 # --- What follows from a check ---------------------------------------------------------------
 
 
+def not_now(due: Due, now: float) -> Statement:
+    """Give a watch back unchecked, and still due. That says nothing about its site, so the silence
+    of the last check goes on counting until the next one."""
+    return (
+        "UPDATE watch SET lease_until = 0, lease_holder = NULL, silent_until = ?"
+        " WHERE id = ? AND lease_holder = ?",
+        (now + SILENCE_SECONDS, due.id, due.holder),
+    )
+
+
 def after_silence(due: Due, seen: WebResult) -> WebResult:
-    """Call a site broken that was silent in this check and in the one before.
+    """Call a site broken that was silent in the last check, and now through a long wait too.
 
     A single check cannot tell it from one that is asleep. What is said is only what was seen.
     """
-    at = datetime.fromisoformat(seen["checked_at"]).timestamp()
-    if not kept_silent(seen) or due.silent_at is None or at - due.silent_at > SILENCE_SECONDS:
+    if not kept_silent(seen) or due.silent_at is None:
         return seen
+    at = datetime.fromisoformat(seen["checked_at"]).timestamp()
+    waited = round((seen["timings_ms"] or {}).get("total", 0) / 1000)
     minutes = max(1, round((at - due.silent_at) / 60))
     changed = seen.copy()
     changed["verdict"] = "broken"
     changed["summary"] = (
         "The site took the request and did not answer, in two checks one after the other, "
-        f"about {minutes} minute{'' if minutes == 1 else 's'} apart"
+        f"about {minutes} minute{'' if minutes == 1 else 's'} apart. "
+        f"The second time Helix waited {waited} seconds"
     )
     changed["cause"] = {
         "name": "timeout",
@@ -554,7 +570,7 @@ def after_silence(due: Due, seen: WebResult) -> WebResult:
     }
     changed["next_step"] = (
         "Look in the app's logs for requests that hang. If the site goes to sleep while nobody "
-        "visits it, it may only need longer to wake up than Helix waits."
+        "visits it, look there for why it does not wake up."
     )
     return changed
 
@@ -649,9 +665,17 @@ def outcome(
     statements.append(
         (
             "UPDATE watch SET checked_at = ?, last_result = ?, next_due = ?, silent_at = ?,"
-            " robots_at = coalesce(?, robots_at), lease_until = 0, lease_holder = NULL"
-            " WHERE id = ? AND lease_holder = ?",
-            (at, json.dumps(seen), now + REST_SECONDS, at if silent else None, robots_at, *held),
+            " silent_until = ?, robots_at = coalesce(?, robots_at), lease_until = 0,"
+            " lease_holder = NULL WHERE id = ? AND lease_holder = ?",
+            (
+                at,
+                json.dumps(seen),
+                now + REST_SECONDS,
+                at if silent else None,
+                now + SILENCE_SECONDS if silent else None,
+                robots_at,
+                *held,
+            ),
         )
     )
     return statements

@@ -49,6 +49,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             time.sleep(0.6)
             self.close_connection = True
             return
+        if self.path != "/robots.txt":
+            time.sleep(server.slow.get(host, 0))
         status, headers, body = server.pages.get(
             host + self.path.partition("?")[0], (200, {}, b"fine")
         )
@@ -76,6 +78,8 @@ class LocalServer(http.server.ThreadingHTTPServer):
         self.robots: list[str] = []
         #: Hosts that take a request and never answer.
         self.silent: set[str] = set()
+        #: Hosts that take this many seconds to answer.
+        self.slow: dict[str, float] = {}
         #: Lets a test hold every answer back, and wait until a request is there.
         self.go_on = threading.Event()
         self.go_on.set()

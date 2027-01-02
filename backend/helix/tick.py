@@ -24,6 +24,7 @@ from helix.engine import (
     kept_silent,
     redact,
 )
+from helix.limits import SLEEPING_AT_ONCE
 from helix.logs import log, log_fault
 from helix.messages import Notice
 from helix.store import Statement, Store, StoreDown
@@ -34,6 +35,7 @@ from helix.watches import (
     Due,
     Watches,
     after_silence,
+    not_now,
     outcome,
     stopped,
     what_changed,
@@ -62,7 +64,7 @@ class _Watching(Hosted):
 
 
 #: The same address with the same question is asked once in a round, for all who watch it.
-type Question = tuple[str, bool]
+type Question = tuple[str, bool, bool]
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,10 @@ class _Round:
     sent: int = 0
     asked: dict[Question, Future[_Look]] = field(default_factory=dict)
     waiting: dict[Future[_Look], list[Due]] = field(default_factory=dict)
+    #: Checks of sites that were silent before, which may take two minutes each, and the watches
+    #: that wait for such a check to start.
+    long: set[Future[_Look]] = field(default_factory=set)
+    later: list[Due] = field(default_factory=list)
     #: Hosts whose owners were already asked about.
     blocked: dict[str, bool] = field(default_factory=dict)
 
@@ -129,6 +135,7 @@ class Ticker:
         more = True
         try:
             while True:
+                self._start_later(this, pool)
                 free = AT_ONCE - len(this.waiting)
                 # Not for every single free place, because each question to the store costs time.
                 if more and free >= AT_ONCE // 2 and _since(this.began) < CLAIM_UNTIL:
@@ -145,6 +152,9 @@ class Ticker:
                 self._save(this, done | gathered)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+            if this.later:
+                log("not_now", watches=len(this.later))
+                self._write([not_now(due, time.time()) for due in this.later])
 
     def _claim(self, this: _Round, pool: ThreadPoolExecutor, most: int) -> bool:
         """Start checks, and say whether more watches may be due."""
@@ -161,24 +171,42 @@ class Ticker:
                 left += stopped(due, "opted_out", notice, time.time())
                 log("watch_ended", host=redact(due.host), reason="opted out")
                 continue
-            question = (due.address, due.incident is not None)
-            if question not in this.asked:
-                now = time.time()
-                # Not at the very end, where it could take the time that the check itself needs.
-                read = (
-                    now - due.robots_at >= ROBOTS_SECONDS
-                    and _since(this.began) < CLAIM_UNTIL - robots.SECONDS
-                )
-                this.asked[question] = pool.submit(
-                    self._look, this, *question, now if read else None
-                )
-            this.waiting.setdefault(this.asked[question], []).append(due)
+            if due.silent_at is None:
+                self._start(this, pool, due)
+            else:
+                this.later.append(due)
         self._write(left)
         return len(claimed) == most
 
-    def _look(
-        self, this: _Round, address: str, had_incident: bool, robots_at: float | None
-    ) -> _Look:
+    def _start_later(self, this: _Round, pool: ThreadPoolExecutor) -> None:
+        """Start the long checks that fit in now. What never fits is left for the next round."""
+        for due in list(this.later):
+            room = (
+                len(this.long & this.waiting.keys()) < SLEEPING_AT_ONCE
+                and len(this.waiting) < AT_ONCE
+                and _since(this.began) < CLAIM_UNTIL
+            )
+            if room or _question(due) in this.asked:
+                this.later.remove(due)
+                this.long.add(self._start(this, pool, due))
+
+    def _start(self, this: _Round, pool: ThreadPoolExecutor, due: Due) -> Future[_Look]:
+        question = _question(due)
+        if question not in this.asked:
+            now = time.time()
+            # Not at the very end, where it could take the time that the check itself needs.
+            read = (
+                now - due.robots_at >= ROBOTS_SECONDS
+                and _since(this.began) < CLAIM_UNTIL - robots.SECONDS
+            )
+            this.asked[question] = pool.submit(self._look, this, question, now if read else None)
+        future = this.asked[question]
+        this.waiting.setdefault(future, []).append(due)
+        return future
+
+    def _look(self, this: _Round, question: Question, robots_at: float | None) -> _Look:
+        address, had_incident, patient = question
+
         def blocked(host: str) -> bool:
             if host not in this.blocked:  # a redirect has led to a host that nobody watches
                 this.blocked[host] = self._store.blocked_by(host) is not None
@@ -188,7 +216,8 @@ class Ticker:
         hosted = _Watching(**same, blocked=blocked)
         if robots_at is not None and robots.refuse(address, hosted):
             return _Look(None, robots_at)
-        return _Look(check_address(address, hosted, had_incident=had_incident), robots_at)
+        seen = check_address(address, hosted, had_incident=had_incident, patient=patient)
+        return _Look(seen, robots_at)
 
     def _save(self, this: _Round, done: set[Future[_Look]]) -> None:
         statements: list[Statement] = []
@@ -293,6 +322,10 @@ def as_watched(seen: WebResult) -> WebResult:
     changed = seen.copy()
     changed["verdict"] = "could not check"
     return changed
+
+
+def _question(due: Due) -> Question:
+    return due.address, due.incident is not None, due.silent_at is not None
 
 
 def _since(began: float) -> float:
