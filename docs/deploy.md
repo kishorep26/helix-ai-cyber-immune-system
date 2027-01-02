@@ -69,6 +69,10 @@ no `CRON_SECRET` yet, which Vercel then lists as a failed run. Each run still st
 - A site that kept silent in one round gets a single try of 90 seconds in the next, because it may
   only have been asleep. At most two such waits run at once, and none starts after 120 seconds. What
   does not fit stays due for the next round.
+- When all places are taken, a new watch ends the one that has gone longest without a confirmed
+  channel, but never within 7 days after its start or its last renewal. So watches that somebody
+  only tried out, or whose private link got lost, do not hold a place for 90 days. Whoever confirms
+  a channel keeps the place, also if that is one visitor who starts 3 watches every day.
 - Once a day a round also reads the `robots.txt` of each watched site. Only a group that names
   `helix-watcher` counts, and only what stands in the first 16 KB. If it forbids the page, the watch
   ends with one last alert.
