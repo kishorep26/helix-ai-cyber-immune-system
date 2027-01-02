@@ -18,7 +18,7 @@ from typing import Any
 from helix import channels, limits, messages
 from helix.channels import Connect, Outcome, SecretBox, connect, send
 from helix.checks import Checker
-from helix.engine import Hosted, NotAllowed, full_address, redact, redact_url
+from helix.engine import Hosted, NotAllowed, full_address, kept_silent, redact, redact_url
 from helix.limits import Keys, as_time
 from helix.logs import log
 from helix.problems import Code, Problem, no_luck, opted_out
@@ -103,6 +103,12 @@ class Watching:
             )
         self._refuse_if_full(host)
         seen = as_watched(self._checker.check(address, network).result)  # type: ignore[arg-type]
+        if self._checker.robots_refuse(address, network):
+            raise Problem(
+                Code.ROBOTS_REFUSED,
+                "The robots.txt file of this site has a rule for helix-watcher that does not allow "
+                "this page. So Helix does not watch it.",
+            )
         now = time.time()
         rule = self._keys.new_watch(network)
         place = secrets.token_hex(8)
@@ -121,7 +127,9 @@ class Watching:
             holder=secrets.token_hex(8),
             expires_at=now + WATCH_SECONDS,
         )
-        first = outcome(due, seen, what_changed(due, seen, secrets.token_hex(8)), (), now)
+        change = what_changed(due, seen, secrets.token_hex(8))
+        silent = kept_silent(seen)
+        first = outcome(due, seen, change, (), now, silent=silent, robots_at=now)
         added = _or_problem(lambda: self._watches.add(due, _hash(token), self._most, now, first))
         if not added:  # somebody else took the last place in the meantime
             with suppress(StoreDown):
@@ -157,6 +165,22 @@ class Watching:
         if _or_problem(lambda: self._watches.renew(watch, self._most, time.time())) is None:
             self._refuse_if_full(found["host"])
             raise no_luck()
+        return {"watch": self._read(watch)}
+
+    def pause(self, token: str | None) -> dict[str, Any]:
+        """No checks and no alerts until `resume`. The place is kept, and the end stays the same."""
+        watch = self._find(token)
+        if not _or_problem(lambda: self._watches.pause(watch, time.time())):
+            raise _ended()
+        return {"watch": self._read(watch)}
+
+    def resume(self, token: str | None) -> dict[str, Any]:
+        watch = self._find(token)
+        found = self._load(watch)
+        if _or_problem(lambda: self._store.blocked_by(found["host"])) is not None:
+            raise opted_out()
+        if not _or_problem(lambda: self._watches.resume(watch, time.time())):
+            raise _ended()
         return {"watch": self._read(watch)}
 
     def replace_token(self, token: str | None) -> dict[str, Any]:
@@ -295,7 +319,7 @@ class Watching:
 
     def _refuse_if_ended(self, watch: str) -> None:
         if self._load(watch)["expires_at"] <= time.time():
-            raise Problem(Code.WATCH_ENDED, "This watch has ended. Renew it first.")
+            raise _ended()
 
     # --- Pages -----------------------------------------------------------------------------
 
@@ -307,7 +331,7 @@ class Watching:
         found = _or_problem(lambda: self._watches.read(public_id))
         if found is None:
             raise _no_page()
-        if found["opted_out"]:  # the owner of the site wants no part in this
+        if found["ended_by"] is not None:  # the owner of the site wants no part in this
             found |= {"results": [], "days": [], "incidents": []}
         incidents = [
             incident
@@ -343,7 +367,7 @@ class Watching:
             "host": found["host"],
             **_about(found),
             "next_check_about": as_time(max(now, (found["checked_at"] or now) + ROUND_SECONDS))
-            if live
+            if live and found["paused_at"] is None
             else None,
             "data_deleted_at": as_time(found["expires_at"] + KEEP_ENDED_SECONDS),
             "last_result": found["last"],
@@ -380,6 +404,8 @@ def _about(found: dict[str, Any]) -> dict[str, Any]:
     ended = ends <= now
     if ended:
         state = "ended"
+    elif found["paused_at"] is not None:
+        state = "paused"
     elif checked is None:
         state = "no_checks_yet"
     elif now - checked > NO_DATA_SECONDS:
@@ -391,7 +417,8 @@ def _about(found: dict[str, Any]) -> dict[str, Any]:
         "checked_at": _time(checked),
         "started_at": as_time(found["created_at"]),
         "ends_at": as_time(ends),
-        "ended_because": None if not ended else "opted_out" if found["opted_out"] else "time",
+        "ended_because": (found["ended_by"] or "time") if ended else None,
+        "paused_at": None if ended else _time(found["paused_at"]),
     }
 
 
@@ -437,6 +464,10 @@ def _not_valid() -> Problem:
         Code.LINK_NOT_VALID,
         "This private link does not work. It was replaced, or the watch was deleted.",
     )
+
+
+def _ended() -> Problem:
+    return Problem(Code.WATCH_ENDED, "This watch has ended. Renew it first.")
 
 
 def _no_channel() -> Problem:

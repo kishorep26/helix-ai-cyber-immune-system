@@ -17,10 +17,12 @@ from dataclasses import dataclass, fields, replace
 from typing import Any
 from urllib.parse import urlsplit
 
+from helix import robots
 from helix.engine import (
     DEFAULT_CONTROL_URLS,
     Check,
     Hosted,
+    NotAllowed,
     WebResult,
     check_address,
     probe,
@@ -130,6 +132,14 @@ class Checker:
         log("opt_out", host=redact(host), wish=wish.blocked, status=seen.status)
         return OptOutAnswer(host, wish, blocked_by, self._store.lasting, remaining)
 
+    def robots_refuse(self, address: str, network: str) -> bool:
+        """Whether the robots.txt of a site keeps Helix from watching this address.
+
+        For a visitor who was counted already. Counts like a check for everything else.
+        """
+        gate = self._gate(network)  # takes no place among the checks that run at once
+        return robots.refuse(address, self._counting(gate, gate.before_opening_robots))
+
     def _gate(self, network: str) -> _Gate:
         return _Gate(self._store, self._keys, self._take, network, self._hosted)
 
@@ -224,6 +234,19 @@ class _Gate:
     def before_opening_the_file(self, url: str) -> None:
         """Also for a blocked site, because its owner may want to lift that."""
         self._count(url, first=True)
+
+    def before_opening_robots(self, url: str) -> None:
+        host = _host(url)
+        if host in self._hosts:
+            return
+        with self._noting():
+            if self._store.blocked_by(host) is not None:  # only ever on the way to the file
+                raise NotAllowed("this leads to a site that Helix does not visit")
+            rules = [self._keys.host(host)]
+            if not self._hosts:
+                rules.append(self._keys.everyone())
+            self._take(rules, self._holder)
+            self._hosts.add(host)
 
     def before_connecting(self, url: str, addresses: tuple[str, ...]) -> None:
         """Count every server once that one of these connections may go to."""

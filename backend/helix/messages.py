@@ -69,6 +69,14 @@ def stopped(host: str) -> Notice:
     )
 
 
+def stopped_by_robots(host: str) -> Notice:
+    return _notice(
+        f"Helix has stopped watching {host}.",
+        "The robots.txt file of this site has a rule for helix-watcher that does not allow this "
+        "page. You will get no more alerts.",
+    )
+
+
 def code(digits: str) -> str:
     """Names no site: whoever gets this may not know the person who asked for it."""
     return (

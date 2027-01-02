@@ -39,9 +39,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         server = self.server
         assert isinstance(server, LocalServer)
         host = self.headers["Host"]
-        server.requests.append((host, self.path, self.headers["User-Agent"]))
+        if self.path == "/robots.txt":  # apart, because it is read next to the page itself
+            server.robots.append(host)
+        else:
+            server.requests.append((host, self.path, self.headers["User-Agent"]))
         server.arrived.release()
         server.go_on.wait(10)
+        if host in server.silent and self.path != "/robots.txt":
+            time.sleep(0.6)
+            self.close_connection = True
+            return
         status, headers, body = server.pages.get(
             host + self.path.partition("?")[0], (200, {}, b"fine")
         )
@@ -65,6 +72,10 @@ class LocalServer(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.pages: dict[str, tuple[int, dict[str, str], bytes]] = {}
         self.requests: list[tuple[str, str, str]] = []
+        #: Hosts that were asked for robots.txt.
+        self.robots: list[str] = []
+        #: Hosts that take a request and never answer.
+        self.silent: set[str] = set()
         #: Lets a test hold every answer back, and wait until a request is there.
         self.go_on = threading.Event()
         self.go_on.set()

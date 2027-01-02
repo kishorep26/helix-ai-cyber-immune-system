@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from helix.engine import WebResult
+from helix.engine import WebResult, kept_silent
 from helix.limits import CHANNELS_PER_WATCH, WATCHES_PER_HOST
 from helix.messages import Notice
 from helix.store import Row, Statement, Store, Value
@@ -36,6 +36,9 @@ REST_SECONDS = 12 * 60
 #: How often the schedule asks for a tick.
 ROUND_SECONDS = 30 * 60
 NO_DATA_SECONDS = 60 * 60
+#: Two silent checks count as one after the other only if they are no further apart than this.
+SILENCE_SECONDS = NO_DATA_SECONDS
+ROBOTS_SECONDS = DAY
 #: A code can be typed for this long, and this many times.
 CODE_SECONDS = 15 * 60
 CODE_TRIES = 5
@@ -48,12 +51,16 @@ RESULTS_SHOWN = 96
 INCIDENTS_SHOWN = 20
 
 _SCHEMA = (
-    # `id` is the public one. `expires_at` in the past means that the watch has ended.
+    # `id` is the public one. `expires_at` in the past means that the watch has ended, and
+    # `ended_by` says why if it was not just time: opted_out or robots.
     "CREATE TABLE IF NOT EXISTS watch (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE,"
     " address TEXT NOT NULL, host TEXT NOT NULL, created_at REAL NOT NULL,"
     " expires_at REAL NOT NULL, end_told INTEGER NOT NULL DEFAULT 0,"
-    " opted_out INTEGER NOT NULL DEFAULT 0, next_due REAL NOT NULL,"
-    " lease_until REAL NOT NULL DEFAULT 0, lease_holder TEXT, checked_at REAL, last_result TEXT)",
+    " ended_by TEXT, next_due REAL NOT NULL,"
+    " lease_until REAL NOT NULL DEFAULT 0, lease_holder TEXT, checked_at REAL, last_result TEXT,"
+    # When the last check met only silence, when the visitor paused the watch, and when robots.txt
+    # was last read.
+    " silent_at REAL, paused_at REAL, robots_at REAL NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS result (watch TEXT NOT NULL, at REAL NOT NULL,"
     " verdict TEXT NOT NULL, cause TEXT, status INTEGER, stopped_at TEXT, tries INTEGER NOT NULL,"
     " timings TEXT)",
@@ -112,6 +119,8 @@ class Due:
     #: The owner of the site has asked Helix to stay away.
     blocked: bool = False
     incident: Incident | None = None
+    silent_at: float | None = None
+    robots_at: float = 0
 
 
 @dataclass(frozen=True)
@@ -189,7 +198,7 @@ class Watches:
         """Start the 90 days again. An ended watch needs room, as a new one does."""
         rows = self._transact(
             (
-                "UPDATE watch SET expires_at = ?, end_told = 0, opted_out = 0,"
+                "UPDATE watch SET expires_at = ?, end_told = 0, ended_by = NULL,"
                 " next_due = CASE WHEN expires_at > ? THEN next_due ELSE ? END"
                 f" WHERE id = ? AND (expires_at > ? OR ({_LIVE} < ? AND (SELECT count(*) FROM"
                 " watch AS w WHERE w.expires_at > ? AND w.host = watch.host) < ?))"
@@ -198,6 +207,34 @@ class Watches:
             )
         )[0]
         return _float(rows[0][0]) if rows else None
+
+    def pause(self, watch: str, now: float) -> bool:
+        """Stop checks and alerts. A check that is under way loses its lease, and with it the right
+        to write anything down. Returns False if the watch has ended."""
+        rows = self._transact(
+            (
+                "UPDATE watch SET paused_at = coalesce(paused_at, ?), silent_at = NULL,"
+                " lease_until = 0, lease_holder = NULL WHERE id = ? AND expires_at > ?"
+                " RETURNING id",
+                (now, watch, now),
+            ),
+            (
+                "DELETE FROM outbox WHERE watch IN"
+                " (SELECT id FROM watch WHERE id = ? AND paused_at IS NOT NULL)",
+                (watch,),
+            ),
+        )
+        return bool(rows[0])
+
+    def resume(self, watch: str, now: float) -> bool:
+        """The next round takes it, but not sooner after a check than without the pause."""
+        (rows,) = self._ask(
+            (
+                "UPDATE watch SET paused_at = NULL WHERE id = ? AND expires_at > ? RETURNING id",
+                (watch, now),
+            )
+        )
+        return bool(rows)
 
     def replace_token(self, old_hash: str, new_hash: str) -> bool:
         (rows,) = self._ask(
@@ -217,8 +254,8 @@ class Watches:
         """Everything about a watch that any page may need, in one round trip."""
         rows = self._ask(
             (
-                "SELECT address, host, created_at, expires_at, opted_out, checked_at, last_result"
-                " FROM watch WHERE id = ?",
+                "SELECT address, host, created_at, expires_at, ended_by, paused_at, checked_at,"
+                " last_result FROM watch WHERE id = ?",
                 (watch,),
             ),
             (
@@ -250,8 +287,9 @@ class Watches:
         )
         if not rows[0]:
             return None
-        names = ("address", "host", "created_at", "expires_at", "opted_out", "checked_at", "last")
-        found: dict[str, Any] = dict(zip(names, rows[0][0], strict=True))
+        facts = ("address", "host", "created_at", "expires_at", "ended_by", "paused_at",
+                 "checked_at", "last")  # fmt: skip
+        found: dict[str, Any] = dict(zip(facts, rows[0][0], strict=True))
         found["last"] = json.loads(found["last"]) if found["last"] else None
         found["results"] = [
             {"at": at, "verdict": verdict, "stopped_at": step, "timings_ms": _loads(timings)}
@@ -386,14 +424,14 @@ class Watches:
         )
 
     def last_tick(self, now: float) -> float | None:
-        """When a tick last finished, or None if no watch is live.
+        """When a tick last finished, or None if no watch waits for one.
 
         Before the first tick, the time since which one was needed.
         """
         ((row,),) = self._ask(
             (
                 "SELECT (SELECT max(finished_at) FROM tick),"
-                " (SELECT min(created_at) FROM watch WHERE expires_at > ?)",
+                " (SELECT min(created_at) FROM watch WHERE expires_at > ? AND paused_at IS NULL)",
                 (now,),
             )
         )
@@ -408,6 +446,7 @@ class Watches:
             (
                 "UPDATE watch SET lease_until = ?, lease_holder = ? WHERE id IN (SELECT id FROM"
                 " watch WHERE next_due <= ? AND expires_at > ? AND lease_until <= ?"
+                " AND paused_at IS NULL"
                 " ORDER BY next_due, id LIMIT ?)",
                 (now + LEASE_SECONDS, holder, now, now, now, most),
             ),
@@ -415,7 +454,11 @@ class Watches:
                 "SELECT w.id, w.address, w.host, w.expires_at, w.end_told,"
                 " EXISTS (SELECT 1 FROM blocked_host AS b"
                 " WHERE substr('.' || w.host, -length(b.host) - 1) = '.' || b.host),"
-                " i.id, i.opened_at, i.announced FROM watch AS w"
+                " i.id, i.opened_at, i.announced, w.silent_at,"
+                # Who watches the same address need not read the same file again.
+                " (SELECT max(r.robots_at) FROM watch AS r"
+                " WHERE r.address = w.address AND r.ended_by IS NULL)"
+                " FROM watch AS w"
                 " LEFT JOIN incident AS i ON i.watch = w.id AND i.closed_at IS NULL"
                 " WHERE w.lease_holder = ? ORDER BY w.next_due, w.id",
                 (holder,),
@@ -424,7 +467,7 @@ class Watches:
         return [_due(row, holder) for row in rows]
 
     def save(self, statements: Sequence[Statement]) -> None:
-        """Write what `outcome` and `opted_out` made, for one watch or for several."""
+        """Write what `outcome` and `stopped` made, for one watch or for several."""
         self._transact(*statements)
 
     # --- Alerts ----------------------------------------------------------------------------
@@ -488,6 +531,34 @@ _LIVE_HERE = "(SELECT count(*) FROM watch WHERE expires_at > ? AND host = ?)"
 # --- What follows from a check ---------------------------------------------------------------
 
 
+def after_silence(due: Due, seen: WebResult) -> WebResult:
+    """Call a site broken that was silent in this check and in the one before.
+
+    A single check cannot tell it from one that is asleep. What is said is only what was seen.
+    """
+    at = datetime.fromisoformat(seen["checked_at"]).timestamp()
+    if not kept_silent(seen) or due.silent_at is None or at - due.silent_at > SILENCE_SECONDS:
+        return seen
+    minutes = max(1, round((at - due.silent_at) / 60))
+    changed = seen.copy()
+    changed["verdict"] = "broken"
+    changed["summary"] = (
+        "The site took the request and did not answer, in two checks one after the other, "
+        f"about {minutes} minute{'' if minutes == 1 else 's'} apart"
+    )
+    changed["cause"] = {
+        "name": "timeout",
+        "confidence": "high",
+        "basis": "Helix waited and got no answer. Why the site is silent cannot be seen from "
+        "outside",
+    }
+    changed["next_step"] = (
+        "Look in the app's logs for requests that hang. If the site goes to sleep while nobody "
+        "visits it, it may only need longer to wake up than Helix waits."
+    )
+    return changed
+
+
 def what_changed(due: Due, seen: WebResult, new_id: str) -> Change | None:
     """The rules of the engine's own incidents: open once, tell each cause once, close when the
     site works. "Could not check" changes nothing."""
@@ -506,9 +577,19 @@ def what_changed(due: Due, seen: WebResult, new_id: str) -> Change | None:
 
 
 def outcome(
-    due: Due, seen: WebResult, change: Change | None, notices: Sequence[Notice], now: float
+    due: Due,
+    seen: WebResult,
+    change: Change | None,
+    notices: Sequence[Notice],
+    now: float,
+    *,
+    silent: bool,
+    robots_at: float | None,
 ) -> list[Statement]:
-    """Everything that one check leaves behind. The last statement gives the lease back."""
+    """Everything that one check leaves behind. The last statement gives the lease back.
+
+    `robots_at` is None if robots.txt was not read this time.
+    """
     held = (due.id, due.holder)
     at = datetime.fromisoformat(seen["checked_at"]).timestamp()
     cause = seen["cause"]
@@ -567,22 +648,23 @@ def outcome(
         )
     statements.append(
         (
-            "UPDATE watch SET checked_at = ?, last_result = ?, next_due = ?, lease_until = 0,"
-            " lease_holder = NULL WHERE id = ? AND lease_holder = ?",
-            (at, json.dumps(seen), now + REST_SECONDS, *held),
+            "UPDATE watch SET checked_at = ?, last_result = ?, next_due = ?, silent_at = ?,"
+            " robots_at = coalesce(?, robots_at), lease_until = 0, lease_holder = NULL"
+            " WHERE id = ? AND lease_holder = ?",
+            (at, json.dumps(seen), now + REST_SECONDS, at if silent else None, robots_at, *held),
         )
     )
     return statements
 
 
-def opted_out(due: Due, notice: Notice, now: float) -> list[Statement]:
-    """End a watch whose site has asked Helix to stay away."""
+def stopped(due: Due, why: str, notice: Notice, now: float) -> list[Statement]:
+    """End a watch whose site has asked Helix to stay away: "opted_out" or "robots"."""
     return [
         _tell(due, notice, now),
         (
-            "UPDATE watch SET expires_at = ?, opted_out = 1, lease_until = 0, lease_holder = NULL"
+            "UPDATE watch SET expires_at = ?, ended_by = ?, lease_until = 0, lease_holder = NULL"
             " WHERE id = ? AND lease_holder = ?",
-            (now, due.id, due.holder),
+            (now, why, due.id, due.holder),
         ),
     ]
 
@@ -623,7 +705,8 @@ def _delete(which: str, args: Sequence[Value]) -> list[Statement]:
 
 
 def _due(row: Row, holder: str) -> Due:
-    id_, address, host, expires_at, end_told, blocked, incident, opened, announced = row
+    id_, address, host, expires_at, end_told, blocked, *more = row
+    incident, opened, announced, silent_at, robots_at = more
     return Due(
         id=str(id_),
         address=str(address),
@@ -635,6 +718,8 @@ def _due(row: Row, holder: str) -> Due:
         incident=None
         if incident is None
         else Incident(str(incident), _float(opened), tuple(json.loads(str(announced)))),
+        silent_at=None if silent_at is None else _float(silent_at),
+        robots_at=_float(robots_at),
     )
 
 

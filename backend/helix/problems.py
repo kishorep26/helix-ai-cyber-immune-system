@@ -25,6 +25,7 @@ class Code(Enum):
     WATCHING_LATE = ("watching_late", 503)
     NOT_ALLOWED_TO_TICK = ("not_allowed", 401)
     ADDRESS_HAS_SECRET = ("address_has_secret", 422)
+    ROBOTS_REFUSED = ("robots_refused", 403)
     WATCHES_FULL = ("watches_full", 409)
     SITE_WATCHES_FULL = ("site_watches_full", 409)
     WATCH_LIMIT = ("watch_limit", 429)

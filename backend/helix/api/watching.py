@@ -71,6 +71,14 @@ def add_routes(
     def renew(request: Request) -> Response:
         return Json(service().renew(_token(request)))
 
+    @app.post("/api/watch/pause")
+    def pause(request: Request) -> Response:
+        return Json(service().pause(_token(request)))
+
+    @app.post("/api/watch/resume")
+    def resume(request: Request) -> Response:
+        return Json(service().resume(_token(request)))
+
     @app.post("/api/watch/token")
     def replace_token(request: Request) -> Response:
         return Json(service().replace_token(_token(request)))

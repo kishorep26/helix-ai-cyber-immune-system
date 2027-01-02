@@ -327,7 +327,7 @@ def test_the_public_page_shows_the_name_and_no_more(watcher: WatchSite, internet
     response = watcher.client.get(f"/api/status/{public_id}")
     found = response.json()
     assert set(found) == {"host", "state", "checked_at", "started_at", "ends_at", "ended_because",
-                          "results", "days", "incidents", "last_round_at"}  # fmt: skip
+                          "paused_at", "results", "days", "incidents", "last_round_at"}  # fmt: skip
     assert (found["host"], found["state"]) == ("shop.example", "broken")
     (result,) = found["results"]
     assert set(result) == {"at", "verdict", "stopped_at", "timings_ms"}

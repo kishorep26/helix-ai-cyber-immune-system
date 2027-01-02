@@ -13,7 +13,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, fields
 from urllib.parse import urlsplit
 
-from helix import messages
+from helix import messages, robots
 from helix.channels import Connect, Outcome, SecretBox, connect, send
 from helix.engine import (
     DEFAULT_CONTROL_URLS,
@@ -21,18 +21,21 @@ from helix.engine import (
     NotAllowed,
     WebResult,
     check_address,
+    kept_silent,
     redact,
 )
 from helix.logs import log, log_fault
 from helix.messages import Notice
 from helix.store import Statement, Store, StoreDown
 from helix.watches import (
+    ROBOTS_SECONDS,
     TELL_BEFORE_END_SECONDS,
     Alert,
     Due,
     Watches,
-    opted_out,
+    after_silence,
     outcome,
+    stopped,
     what_changed,
 )
 
@@ -62,13 +65,22 @@ class _Watching(Hosted):
 type Question = tuple[str, bool]
 
 
+@dataclass(frozen=True)
+class _Look:
+    """None as a result means that robots.txt does not allow the page, so it was not opened."""
+
+    seen: WebResult | None
+    #: When robots.txt was read, if this was the time for it.
+    robots_at: float | None
+
+
 @dataclass
 class _Round:
     began: float
     checked: int = 0
     sent: int = 0
-    asked: dict[Question, Future[WebResult]] = field(default_factory=dict)
-    waiting: dict[Future[WebResult], list[Due]] = field(default_factory=dict)
+    asked: dict[Question, Future[_Look]] = field(default_factory=dict)
+    waiting: dict[Future[_Look], list[Due]] = field(default_factory=dict)
     #: Hosts whose owners were already asked about.
     blocked: dict[str, bool] = field(default_factory=dict)
 
@@ -146,32 +158,45 @@ class Ticker:
             this.blocked[due.host] = due.blocked
             if due.blocked:
                 notice = messages.stopped(due.host)
-                left += opted_out(due, notice, time.time())
+                left += stopped(due, "opted_out", notice, time.time())
                 log("watch_ended", host=redact(due.host), reason="opted out")
                 continue
             question = (due.address, due.incident is not None)
             if question not in this.asked:
-                this.asked[question] = pool.submit(self._check, this, *question)
+                now = time.time()
+                # Not at the very end, where it could take the time that the check itself needs.
+                read = (
+                    now - due.robots_at >= ROBOTS_SECONDS
+                    and _since(this.began) < CLAIM_UNTIL - robots.SECONDS
+                )
+                this.asked[question] = pool.submit(
+                    self._look, this, *question, now if read else None
+                )
             this.waiting.setdefault(this.asked[question], []).append(due)
         self._write(left)
         return len(claimed) == most
 
-    def _check(self, this: _Round, address: str, had_incident: bool) -> WebResult:
+    def _look(
+        self, this: _Round, address: str, had_incident: bool, robots_at: float | None
+    ) -> _Look:
         def blocked(host: str) -> bool:
             if host not in this.blocked:  # a redirect has led to a host that nobody watches
                 this.blocked[host] = self._store.blocked_by(host) is not None
             return this.blocked[host]
 
         same = {item.name: getattr(self._hosted, item.name) for item in fields(Hosted)}
-        return check_address(address, _Watching(**same, blocked=blocked), had_incident=had_incident)
+        hosted = _Watching(**same, blocked=blocked)
+        if robots_at is not None and robots.refuse(address, hosted):
+            return _Look(None, robots_at)
+        return _Look(check_address(address, hosted, had_incident=had_incident), robots_at)
 
-    def _save(self, this: _Round, done: set[Future[WebResult]]) -> None:
+    def _save(self, this: _Round, done: set[Future[_Look]]) -> None:
         statements: list[Statement] = []
         number = 0
         for future in done:
             for due in this.waiting.pop(future):
                 try:
-                    statements += self._outcome(due, as_watched(future.result()))
+                    statements += self._outcome(due, future.result())
                 except Exception as exc:  # one watch must not stop the others
                     log_fault("check_fault", exc)
                     continue
@@ -179,8 +204,13 @@ class Ticker:
         if self._write(statements):
             this.checked += number
 
-    def _outcome(self, due: Due, seen: WebResult) -> list[Statement]:
+    def _outcome(self, due: Due, look: _Look) -> list[Statement]:
         now = time.time()
+        if look.seen is None:
+            log("watch_ended", host=redact(due.host), reason="robots.txt")
+            return stopped(due, "robots", messages.stopped_by_robots(due.host), now)
+        silent = kept_silent(look.seen)
+        seen = after_silence(due, as_watched(look.seen))
         page = self._pages + due.id
         change = what_changed(due, seen, secrets.token_hex(8))
         notices: list[Notice] = []
@@ -201,7 +231,7 @@ class Ticker:
             cause=seen["cause"]["name"] if seen["cause"] else None,
             change=change.kind if change else None,
         )
-        return outcome(due, seen, change, notices, now)
+        return outcome(due, seen, change, notices, now, silent=silent, robots_at=look.robots_at)
 
     def _write(self, statements: list[Statement]) -> bool:
         if not statements:
