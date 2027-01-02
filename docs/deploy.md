@@ -66,9 +66,12 @@ no `CRON_SECRET` yet, which Vercel then lists as a failed run. Each run still st
 - To start a round by hand, send the secret and an execution id that was not used before:
   `curl -X POST …/api/tick -H "Authorization: Bearer …" -H "ce-id: by-hand-1"`. Another timer can do
   the same.
+- Once a day a round also reads the `robots.txt` of each watched site. Only a group that names
+  `helix-watcher` counts, and only what stands in the first 16 KB. If it forbids the page, the watch
+  ends with one last alert.
 - `/api/health` answers 503 with `watching_late` when no round has finished for 75 minutes and there
-  is a live watch.
-- `HELIX_PAUSED=true` stops checks and alerts. Visitors can still look at their watches and delete
+  is a live watch that its visitor has not paused.
+- `HELIX_PAUSED=true` is for all of Helix, unlike the pause of a single watch. It stops checks and alerts. Visitors can still look at their watches and delete
   them. `HELIX_WATCHING=false` closes those pages too, and then **nothing deletes old rows**. To end
   watching for good, empty the tables in the database.
 - A new `HELIX_SALT` makes codes that are on their way useless. Watches and channels stay.
