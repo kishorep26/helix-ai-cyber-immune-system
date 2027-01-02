@@ -2,7 +2,8 @@
 
 Everything is written as plain SQLite statements, which run on a local file, in memory, and on
 Turso. Each decision is ONE statement: SQLite runs writing statements one after the other, so two
-requests can never both take the last place, whichever server they arrive at.
+requests can never both take the last place, whichever server they arrive at. What belongs
+together without being one decision goes through `transact`.
 """
 
 from __future__ import annotations
@@ -69,6 +70,23 @@ class Store(ABC):
     @abstractmethod
     def _run(self, statements: Sequence[Statement]) -> list[list[Row]]:
         """Run statements in order, each on its own, or raise StoreDown."""
+
+    def _run_together(self, statements: Sequence[Statement]) -> list[list[Row]]:
+        """Run statements as one transaction: all of them or, with StoreDown, none.
+
+        After a timeout nobody knows which of the two it was.
+        """
+        raise NotImplementedError
+
+    def ask(self, *statements: Statement) -> list[list[Row]]:
+        """Run statements in order, each on its own, in one round trip."""
+        return self._ask(*statements)
+
+    def transact(self, *statements: Statement) -> list[list[Row]]:
+        """Run statements as one transaction, in one round trip."""
+        if not self._ready:
+            self._ask()
+        return self._run_together(statements)
 
     def _ask(self, *statements: Statement) -> list[list[Row]]:
         # The tables are made with the first question, which saves a round trip at every start.
@@ -200,13 +218,36 @@ class SqliteStore(Store):
     def _run(self, statements: Sequence[Statement]) -> list[list[Row]]:
         with self._lock:
             try:
-                if self._connection is None:
-                    self._connection = sqlite3.connect(
-                        self._path, timeout=5, isolation_level=None, check_same_thread=False
-                    )
-                return [self._connection.execute(sql, args).fetchall() for sql, args in statements]
+                return self._each(self._open(), statements)
             except sqlite3.Error as exc:
                 raise StoreDown(f"sqlite: {type(exc).__name__}") from None
+
+    def _run_together(self, statements: Sequence[Statement]) -> list[list[Row]]:
+        with self._lock:
+            try:
+                connection = self._open()
+                # At once the right to write, so that no other process changes what is read here.
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    rows = self._each(connection, statements)
+                    connection.execute("COMMIT")
+                finally:
+                    if connection.in_transaction:
+                        connection.execute("ROLLBACK")
+                return rows
+            except sqlite3.Error as exc:
+                raise StoreDown(f"sqlite: {type(exc).__name__}") from None
+
+    def _open(self) -> sqlite3.Connection:
+        if self._connection is None:
+            self._connection = sqlite3.connect(
+                self._path, timeout=5, isolation_level=None, check_same_thread=False
+            )
+        return self._connection
+
+    @staticmethod
+    def _each(connection: sqlite3.Connection, statements: Sequence[Statement]) -> list[list[Row]]:
+        return [connection.execute(sql, args).fetchall() for sql, args in statements]
 
     def close(self) -> None:
         with self._lock:

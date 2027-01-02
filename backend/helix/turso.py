@@ -10,7 +10,7 @@ from __future__ import annotations
 import http.client
 import json
 import ssl
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -34,17 +34,35 @@ class TursoStore(Store):
         self._tls = None if parts.scheme == "http" else ssl.create_default_context()
 
     def _run(self, statements: Sequence[Statement]) -> list[list[Row]]:
-        requests: list[dict[str, Any]] = [
-            {"type": "execute", "stmt": {"sql": sql, "args": [_to_json(arg) for arg in args]}}
-            for sql, args in statements
-        ]
+        requests = [{"type": "execute", "stmt": _to_stmt(statement)} for statement in statements]
+        return self._pipeline(requests, lambda results: [_rows(result) for result in results])
+
+    def _run_together(self, statements: Sequence[Statement]) -> list[list[Row]]:
+        """One batch, in which every step runs only if the one before it went well.
+
+        If the connection is lost on the way, the server undoes what was not committed.
+        """
+        steps: list[dict[str, Any]] = [{"stmt": {"sql": "BEGIN IMMEDIATE"}}]
+        for statement in (*statements, ("COMMIT", ())):
+            before = {"type": "ok", "step": len(steps) - 1}
+            steps.append({"condition": before, "stmt": _to_stmt(statement)})
+        committed = {"type": "ok", "step": len(steps) - 1}
+        undo = {"condition": {"type": "not", "cond": committed}, "stmt": {"sql": "ROLLBACK"}}
+        batch = {"type": "batch", "batch": {"steps": [*steps, undo]}}
+        return self._pipeline([batch], lambda results: _batch_rows(results[0], len(steps)))
+
+    def _pipeline(
+        self,
+        requests: list[dict[str, Any]],
+        read: Callable[[list[Any]], list[list[Row]]],
+    ) -> list[list[Row]]:
         answer = self._send({"baton": None, "requests": [*requests, {"type": "close"}]})
         try:
             results = answer["results"]
             if len(results) != len(requests) + 1:
                 raise StoreDown("turso: incomplete answer")
-            return [_rows(result) for result in results[:-1]]
-        except (KeyError, TypeError, ValueError, AttributeError):
+            return read(results[:-1])
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
             raise StoreDown("turso: unexpected answer") from None
 
     def _send(self, body: dict[str, Any]) -> Any:
@@ -76,8 +94,35 @@ class TursoStore(Store):
 
 def _rows(result: Any) -> list[Row]:
     if result["type"] != "ok":
-        raise StoreDown(f"turso: statement refused, code {result['error'].get('code')}")
-    return [tuple(_from_json(v) for v in row) for row in result["response"]["result"]["rows"]]
+        raise _refused(result["error"])
+    return _read_rows(result["response"]["result"])
+
+
+def _batch_rows(result: Any, steps: int) -> list[list[Row]]:
+    """The rows of each statement between BEGIN and COMMIT, or StoreDown if it did not commit."""
+    if result["type"] != "ok":
+        raise _refused(result["error"])
+    done = result["response"]["result"]
+    for error in done["step_errors"]:
+        if error is not None:
+            raise _refused(error)
+    results = done["step_results"]
+    if len(results) < steps or any(step is None for step in results[:steps]):
+        raise StoreDown("turso: the transaction was not finished")
+    return [_read_rows(step) for step in results[1 : steps - 1]]
+
+
+def _refused(error: Any) -> StoreDown:
+    return StoreDown(f"turso: statement refused, code {error.get('code')}")
+
+
+def _read_rows(result: Any) -> list[Row]:
+    return [tuple(_from_json(v) for v in row) for row in result["rows"]]
+
+
+def _to_stmt(statement: Statement) -> dict[str, Any]:
+    sql, args = statement
+    return {"sql": sql, "args": [_to_json(arg) for arg in args]}
 
 
 def _to_json(value: Value) -> dict[str, Any]:

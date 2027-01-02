@@ -30,6 +30,10 @@ class FakeTurso(http.server.ThreadingHTTPServer):
         self.status = 200
         self.raw: bytes | None = None
         self.pause = 0.0
+        #: Statements with this text in them fail.
+        self.refuse = ""
+        #: Transactions that the client neither committed nor undid.
+        self.left_open = 0
         threading.Thread(target=self.serve_forever, args=(0.02,), daemon=True).start()
 
     @property
@@ -50,30 +54,71 @@ class FakeTurso(http.server.ThreadingHTTPServer):
             if request["type"] == "close":
                 results.append({"type": "ok", "response": {"type": "close"}})
                 continue
-            assert request["type"] == "execute"
-            try:
-                # One statement at a time, as the real server does, and not one request.
-                with self.lock:
-                    cursor = self.database.execute(
-                        request["stmt"]["sql"], [_read(v) for v in request["stmt"]["args"]]
-                    )
-                    rows = [[_write(v) for v in row] for row in cursor.fetchall()]
-            except sqlite3.Error as exc:
-                error = {"message": str(exc), "code": "SQLITE_UNKNOWN"}
-                results.append({"type": "error", "error": error})
+            if request["type"] == "batch":
+                done = self.run_batch(request["batch"]["steps"])
+                results.append({"type": "ok", "response": {"type": "batch", "result": done}})
                 continue
-            result = {
-                "cols": [{"name": c[0], "decltype": None} for c in cursor.description or ()],
-                "rows": rows,
-                "affected_row_count": max(cursor.rowcount, 0),
-                "last_insert_rowid": None,
-                "replication_index": None,
-                "rows_read": 0,
-                "rows_written": 0,
-                "query_duration_ms": 0.1,
-            }
-            results.append({"type": "ok", "response": {"type": "execute", "result": result}})
+            assert request["type"] == "execute"
+            # One statement at a time, as the real server does, and not one request.
+            with self.lock:
+                result, error = self.run(request["stmt"])
+            if error:
+                results.append({"type": "error", "error": error})
+            else:
+                results.append({"type": "ok", "response": {"type": "execute", "result": result}})
         return {"baton": None, "base_url": None, "results": results}
+
+    def run(self, stmt: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
+        """Run one statement and return its result or its error. Needs the lock."""
+        if self.refuse and self.refuse in stmt["sql"]:
+            return None, {"message": "planted", "code": "SQL_PLANTED"}
+        try:
+            args = [_read(v) for v in stmt.get("args", [])]
+            cursor = self.database.execute(stmt["sql"], args)
+            rows = [[_write(v) for v in row] for row in cursor.fetchall()]
+        except sqlite3.Error as exc:
+            return None, {"message": str(exc), "code": "SQLITE_UNKNOWN"}
+        return {
+            "cols": [{"name": c[0], "decltype": None} for c in cursor.description or ()],
+            "rows": rows,
+            "affected_row_count": max(cursor.rowcount, 0),
+            "last_insert_rowid": None,
+            "replication_index": None,
+            "rows_read": 0,
+            "rows_written": 0,
+            "query_duration_ms": 0.1,
+        }, None
+
+    def run_batch(self, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        """Each step runs if its condition holds. One that did not run has neither result nor
+        error."""
+        results: list[dict[str, Any] | None] = []
+        errors: list[dict[str, str] | None] = []
+
+        def holds(condition: dict[str, Any] | None) -> bool:
+            if condition is None:
+                return True
+            if condition["type"] == "not":
+                return not holds(condition["cond"])
+            assert condition["type"] == "ok"
+            return results[condition["step"]] is not None
+
+        # This stand-in has one connection, so nobody else may use it during a transaction.
+        with self.lock:
+            for step in steps:
+                result, error = (
+                    self.run(step["stmt"]) if holds(step.get("condition")) else (None, None)
+                )
+                results.append(result)
+                errors.append(error)
+            if self.database.in_transaction:  # the real server does this when the stream closes
+                self.left_open += 1
+                self.database.execute("ROLLBACK")
+        return {
+            "step_results": results,
+            "step_errors": errors,
+            "replication_index": None,
+        }
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):

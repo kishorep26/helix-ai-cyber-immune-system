@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -133,6 +134,72 @@ def test_no_limit_is_passed_by_asking_at_once(opener: Opener) -> None:
         granted = sum(pool.map(ask, range(40)))
     assert granted == 7
     assert stores[0].take([Rule("everyone", 7, 86400)], NOW).usage[0].used == 7
+
+
+_ADD = "INSERT INTO counter (key, at, holder) VALUES (?, ?, NULL)"
+_COUNT = "SELECT count(*) FROM counter WHERE key = ?"
+
+
+def test_a_transaction_returns_the_rows_of_every_statement(store: Store) -> None:
+    rows = store.transact(
+        (_ADD, ("a", NOW)), (_ADD + " RETURNING key, at", ("a", 5)), (_COUNT, ("a",))
+    )
+    assert rows == [[], [("a", 5.0)], [(2,)]]
+
+
+@pytest.mark.parametrize("bad", ["INSERT INTO nothing VALUES (1)", "INSERT INTO blocked_host"
+    " (host, at) VALUES ('a', NULL)"])  # fmt: skip
+def test_a_transaction_is_done_whole_or_not_at_all(opener: Opener, bad: str) -> None:
+    store = opener()
+    with pytest.raises(StoreDown):
+        store.transact((_ADD, ("a", NOW)), (bad, ()), (_ADD, ("a", NOW)))
+    assert opener().ask((_COUNT, ("a",))) == [[(0,)]]
+    store.transact((_ADD, ("a", NOW)))  # nothing is left open
+    assert opener().ask((_COUNT, ("a",))) == [[(1,)]]
+
+
+def test_transactions_do_not_mix(opener: Opener) -> None:
+    """Each reads a number and writes the next one. Twenty at once must reach twenty."""
+    stores = [opener() for _ in range(4)]
+    start = threading.Barrier(20)
+    step = "INSERT INTO counter (key, at) SELECT 'n', coalesce(max(at), 0) + 1 FROM counter"
+
+    def add(number: int) -> float:
+        start.wait()
+        rows = stores[number % 4].transact((step, ()), ("SELECT max(at) FROM counter", ()))
+        return float(rows[1][0][0] or 0)
+
+    with ThreadPoolExecutor(20) as pool:
+        assert sorted(pool.map(add, range(20))) == list(range(1, 21))
+
+
+def test_turso_gets_a_transaction_as_one_request(turso: FakeTurso) -> None:
+    store = TursoStore(turso.url, TOKEN)
+    store.ask()
+    before = turso.requests
+    store.transact((_ADD, ("a", NOW)), (_ADD, ("a", NOW)))
+    assert turso.requests == before + 1
+    for refused in ("BEGIN", "COMMIT", "INSERT"):
+        turso.refuse = refused
+        with pytest.raises(StoreDown, match="SQL_PLANTED"):
+            store.transact((_ADD, ("a", NOW)), (_ADD, ("a", NOW)))
+    turso.refuse = ""
+    assert store.ask((_COUNT, ("a",))) == [[(2,)]]
+    assert turso.left_open == 0
+
+
+@pytest.mark.parametrize(
+    "result",
+    [None, {}, {"step_results": [], "step_errors": []},
+     {"step_results": [None] * 4, "step_errors": [None] * 4}],
+)  # fmt: skip
+def test_turso_answers_nonsense_to_a_transaction(turso: FakeTurso, result: object) -> None:
+    store = TursoStore(turso.url, TOKEN)
+    store.ask()
+    batch = {"type": "ok", "response": {"type": "batch", "result": result}}
+    turso.raw = json.dumps({"results": [batch, {"type": "ok"}]}).encode()
+    with pytest.raises(StoreDown):
+        store.transact((_ADD, ("a", NOW)))
 
 
 def test_data_outlives_a_process(tmp_path: Path) -> None:
