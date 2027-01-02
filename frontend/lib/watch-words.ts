@@ -145,7 +145,7 @@ export function causeOf({ cause }: IncidentEvent): string | null {
 
 // --- The last 90 days -----------------------------------------------------------------------
 
-export type DayLook = "good" | "bad" | "unsure" | "blank";
+type DayLook = "good" | "bad" | "unsure" | "blank";
 
 /** One mark for each of the last 90 days in UTC, today last. A day without a check stays blank. */
 export function lastDays(days: Day[], now = new Date()): { day: string; look: DayLook }[] {

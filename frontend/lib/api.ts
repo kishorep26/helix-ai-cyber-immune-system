@@ -10,11 +10,11 @@ const HEADERS = { "Content-Type": "application/json", "X-Helix-Client": "web" };
 export const CHECK_TIMEOUT_MS = 150_000;
 export const SHORT_TIMEOUT_MS = 30_000;
 
-export const VERDICTS = ["working", "broken", "could not check", "not allowed"] as const;
-export type Verdict = (typeof VERDICTS)[number];
+const VERDICTS = ["working", "broken", "could not check", "not allowed"] as const;
+type Verdict = (typeof VERDICTS)[number];
 
 export const STEP_KEYS = ["lookup", "connect", "tls", "wait", "read"] as const;
-export type StepKey = (typeof STEP_KEYS)[number];
+type StepKey = (typeof STEP_KEYS)[number];
 export type Timings = Record<StepKey, number>;
 
 export interface Cause {
@@ -110,7 +110,7 @@ export interface About {
   watching: WatchingLimits | null;
 }
 
-export interface WatchingLimits {
+interface WatchingLimits {
   most: number;
   perSite: number;
   visitorPerDay: number;
@@ -180,7 +180,7 @@ export function readResult(value: unknown): CheckResult {
   };
 }
 
-export function readAbout(value: unknown): About {
+function readAbout(value: unknown): About {
   const raw = object(value);
   const limits = object(raw.limits);
   const seconds = object(raw.seconds);

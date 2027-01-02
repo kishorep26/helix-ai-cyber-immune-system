@@ -17,7 +17,7 @@ const TLS = 2;
 const WAIT = 3;
 const READ = 4;
 
-export type StepState = "done" | "failed" | "not reached" | "not used";
+type StepState = "done" | "failed" | "not reached" | "not used";
 
 export interface Part {
   index: number;
