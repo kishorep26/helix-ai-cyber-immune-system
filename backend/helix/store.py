@@ -3,8 +3,6 @@
 Everything is written as plain SQLite statements, which run on a local file, in memory, and on
 Turso. Each decision is ONE statement: SQLite runs writing statements one after the other, so two
 requests can never both take the last place, whichever server they arrive at.
-
-Step 2 (watches, results, incidents) can add its own tables next to these.
 """
 
 from __future__ import annotations

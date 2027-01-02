@@ -1,4 +1,4 @@
-"""How often Helix may be used. The numbers are those of the build plan and the same everywhere."""
+"""How often Helix may be used. The pages get these numbers from `/api/about`."""
 
 from __future__ import annotations
 
