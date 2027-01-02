@@ -50,6 +50,14 @@ def test_a_broken_site(helix: Site, internet: Internet) -> None:
     assert result["tries"] == 2
 
 
+def test_a_site_whose_name_looks_like_a_key(helix: Site, internet: Internet) -> None:
+    """Hosts give deployments such names, and the engine hides them in what it returns."""
+    host = "shop-4f7a9c2b1-somebodys-projects-with-long-names.vercel.app"
+    response = helix.check(internet.site(f"{host}/"))
+    assert response.status_code == 200
+    assert response.json()["result"]["verdict"] == "working"
+
+
 @pytest.mark.parametrize(
     "address",
     ["http://localhost/", "127.1", "http://[::1]/", "ftp://a.example/", "a b",

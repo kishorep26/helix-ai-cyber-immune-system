@@ -95,7 +95,7 @@ class Checker:
             outcome=result["verdict"],
             cause=result["cause"]["name"] if result["cause"] else None,
             # Never for a refused address, and never more than the name of the site.
-            host=redact(urlsplit(result["address"] or "").hostname or "") or None,
+            host=_shown_host(result["address"]),
             status=result["status"],
             tries=result["tries"],
             seconds=round(time.monotonic() - started, 2),
@@ -291,3 +291,11 @@ class _Gate:
 
 def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").removesuffix(".")
+
+
+def _shown_host(address: str | None) -> str | None:
+    """The name of the site, unless the engine has hidden it because it looks like a key."""
+    try:
+        return redact(_host(address or "")) or None
+    except ValueError:  # "[hidden]" is not a name
+        return None
