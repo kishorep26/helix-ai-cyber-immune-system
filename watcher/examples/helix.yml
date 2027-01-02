@@ -31,3 +31,9 @@ sites:
   #   allow_private: true
   #   checks:
   #     - http://intranet.example.com/
+
+# After a try without an answer, Helix asks these addresses whether its own network works.
+# Change them only when Helix runs where the default ones, at Google and Cloudflare, are blocked.
+#
+# control_urls:
+#   - http://status.example.com/
