@@ -31,7 +31,7 @@ export type Look = (typeof LOOKS)[number];
 const STATES = [...LOOKS, "no_data", "no_checks_yet", "paused", "ended"] as const;
 export type WatchState = (typeof STATES)[number];
 
-const ENDINGS = ["time", "opted_out", "robots"] as const;
+const ENDINGS = ["time", "opted_out", "robots", "place"] as const;
 const EVENTS = ["opened", "new_cause", "recovered"] as const;
 
 export const KINDS = ["ntfy", "discord", "slack"] as const;

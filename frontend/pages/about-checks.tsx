@@ -138,7 +138,7 @@ export default function AboutTheChecks() {
               ],
               [
                 "How long",
-                "A watch ends after 90 days, unless the person who started it renews it. That person can also pause it. Then Helix does not visit the site.",
+                "A watch ends after 90 days, unless the person who started it renews it. One without a confirmed channel for alerts can end after 7 days, if all places are taken. That person can also pause a watch. Then Helix does not visit the site.",
               ],
               [
                 "robots.txt",

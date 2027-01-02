@@ -8,6 +8,7 @@ import { Evidence } from "@/components/Result";
 import { PrivateLink } from "@/components/SaveLink";
 import { TimeBar } from "@/components/TimeBar";
 import { useAbout } from "@/components/useAbout";
+import { LOOK_AGAIN_MS } from "@/components/useStatus";
 import { problem as because, type Answer, type Problem } from "@/lib/api";
 import { explain, type Refusal } from "@/lib/explain";
 import {
@@ -61,6 +62,11 @@ export default function Manage() {
         : { at: "problem", problem: answer.ok ? because("link_not_valid") : answer.problem },
     );
   }
+  /** An answer may come after the link was replaced or the watch deleted. It changes neither. */
+  const fresher = (watch: Watch) =>
+    setFound((now) =>
+      now.at === "open" && now.watch.publicId === watch.publicId ? { ...now, watch } : now,
+    );
   useEffect(() => {
     const again = () => {
       setFound({ at: "asking" });
@@ -113,6 +119,7 @@ export default function Manage() {
             token={found.token}
             watch={found.watch}
             onChange={setFound}
+            onWatch={fresher}
           />
         )}
       </div>
@@ -135,10 +142,12 @@ function Opened({
   token,
   watch,
   onChange,
+  onWatch,
 }: {
   token: string;
   watch: Watch;
   onChange: (found: Found) => void;
+  onWatch: (watch: Watch) => void;
 }) {
   const about = useAbout();
   const [busy, setBusy] = useState(false);
@@ -147,7 +156,30 @@ function Opened({
   const [added, setAdded] = useState<AddedChannel | null>(null);
   const [replaced, setReplaced] = useState(false);
 
-  const show = (fresh: Watch) => onChange({ at: "open", token, watch: fresh });
+  const shown = useRef(0);
+
+  function show(fresh: Watch) {
+    shown.current++;
+    onWatch(fresh);
+  }
+  /** What a button has brought in the meantime is newer. */
+  async function refresh() {
+    const before = shown.current;
+    const fresh = await openWatch(token);
+    if (fresh.ok && before === shown.current) show(fresh.value);
+  }
+  useEffect(() => {
+    // A page that was left open must not go on saying "Working".
+    const look = () => {
+      if (document.visibilityState !== "hidden") void refresh();
+    };
+    const timer = setInterval(look, LOOK_AGAIN_MS);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
+    };
+  });
 
   /** One button at a time. What goes wrong is said next to the button. */
   async function run<T>(
@@ -319,6 +351,8 @@ function Opened({
           <p className="measure">
             <strong>You will not hear about the next failure</strong> until you add a channel and
             type its code.
+            {!ended &&
+              " Until then the watch can also lose its place after 7 days, if all places are taken."}
           </p>
         )}
         {answers("alerts")}
@@ -485,11 +519,6 @@ function Opened({
         return "Removed.";
       },
     );
-  }
-
-  async function refresh() {
-    const fresh = await openWatch(token);
-    if (fresh.ok) show(fresh.value);
   }
 }
 

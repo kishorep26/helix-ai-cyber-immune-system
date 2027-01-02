@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Answer } from "@/lib/api";
 import { openStatus, type Status } from "@/lib/watching";
 
-const LOOK_AGAIN_MS = 5 * 60_000;
+export const LOOK_AGAIN_MS = 5 * 60_000;
 const never = () => () => {};
 
 /** The parts of this page's address after `/status/`. Empty until the browser has the page. */

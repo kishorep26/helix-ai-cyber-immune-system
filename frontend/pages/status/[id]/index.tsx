@@ -54,7 +54,7 @@ function Seen({ id, status }: { id: string; status: Status }) {
   const { incidents } = status;
   const ended = status.state === "ended";
   // After an opt-out or a rule in robots.txt the API sends no history at all.
-  const empty = ended && status.endedBecause !== "time" && status.endedBecause !== null;
+  const empty = status.endedBecause === "opted_out" || status.endedBecause === "robots";
   return (
     <>
       <h1>{status.host}</h1>

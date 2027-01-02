@@ -1,4 +1,4 @@
-import type { Problem } from "@/lib/api";
+import type { CheckResult, Problem } from "@/lib/api";
 import { again, refusal, sentence, type Kind, type Refusal } from "@/lib/explain";
 import type {
   Channel,
@@ -64,7 +64,7 @@ export const endsSoon = (watch: WatchFacts, now = Date.now()): boolean =>
 // --- A watch --------------------------------------------------------------------------------
 
 /** What stands under the state, on both pages. */
-export function aboutState(watch: WatchFacts): string {
+export function aboutState(watch: WatchFacts & { lastResult?: CheckResult | null }): string {
   const open = watch.incidents.find((incident) => !incident.closedAt);
   const lost = open ? " It was broken when Helix could last tell. How that went on is not known." : "";
   switch (watch.state) {
@@ -73,7 +73,7 @@ export function aboutState(watch: WatchFacts): string {
         ? "It answers again. Helix closes the open incident after two good answers in a row."
         : "No open incident.";
     case "broken":
-      return sentence(open?.events.at(-1)?.summary ?? "The last check failed twice");
+      return watch.lastResult ? sentence(watch.lastResult.summary) : brokenNow(watch, open);
     case "could_not_check":
       return `Helix looked, but could not tell whether the site works. The site may be fine.${lost}`;
     case "no_data":
@@ -87,10 +87,21 @@ export function aboutState(watch: WatchFacts): string {
   }
 }
 
+/** Each cause is told once in an incident, so the newest one may not be that of the last check. */
+function brokenNow({ checkedAt }: WatchFacts, open?: Incident): string {
+  const newest = open?.events.at(-1);
+  if (!open || !newest) return "The last check failed.";
+  return open.events.length === 1 || newest.at === checkedAt
+    ? sentence(newest.summary)
+    : `The last check failed. Helix has named ${open.events.length} causes in this incident. The newest: ${sentence(newest.summary)}`;
+}
+
 const ENDED = {
   time: "Helix does not watch this site any more. A watch ends after 90 days unless it is renewed.",
   opted_out:
     "Helix does not watch this site any more, because the owner of the site asked it to stay away.",
+  place:
+    "Helix does not watch this site any more. The watch had no confirmed channel for alerts, and all places were taken, so its place went to another one.",
   robots:
     "Helix does not watch this site any more, because the site's robots.txt file has a rule for helix-watcher that does not allow it.",
 };

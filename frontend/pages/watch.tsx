@@ -228,7 +228,10 @@ function AddressForm({
           Helix looks about every half hour, from one place{region && `: ${region}`}. It can miss a
           short failure in between.
         </li>
-        <li>The watch ends after 90 days, unless you renew it with your private link.</li>
+        <li>
+          The watch ends after 90 days, unless you renew it with your private link. Without a
+          confirmed channel for alerts it can lose its place after 7 days, if all places are taken.
+        </li>
         <li>
           Anyone with the public link sees the name of the site and how it is doing, but not the
           rest of the address.
