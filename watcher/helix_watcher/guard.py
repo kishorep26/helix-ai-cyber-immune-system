@@ -111,6 +111,8 @@ class Hosted:
     #: A free Render service that is asleep takes about a minute to answer (63 s observed).
     wake_seconds_per_try: float = 90
     wake_seconds_in_total: float = 120
+    #: How much of a page is read at most. It can only lower the limit that `probe` has of its own.
+    max_body_bytes: int = 256 * 1024
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"https?://[A-Za-z0-9][!-'*-~]*", self.contact):

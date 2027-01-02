@@ -58,6 +58,7 @@ _META_CHARSET = re.compile(rb"<meta[^>]{0,200}charset=[\"']?([\w-]{1,40})", re.I
 MAX_RECEIVED_BYTES = MAX_BODY_BYTES + 512 * 1024
 #: Each piece counts as at least this much, because handling it takes time too.
 _MIN_PIECE = 64
+_BOOKKEEPING_BYTES = 64 * 1024
 #: Hosted mode allows less. Each part of an answer costs processor time, also parts that are then
 #: thrown away, and a site can multiply that with redirects.
 MAX_BODY_BYTES_HOSTED = 256 * 1024
@@ -638,10 +639,10 @@ def _exchange(
         if hosted is not None:
             if facts.status in _REDIRECTS and "location" in facts.headers:
                 return  # nobody sees the text of a redirect
-            most = MAX_BODY_BYTES_HOSTED
+            most = min(MAX_BODY_BYTES_HOSTED, hosted.max_body_bytes)
             assert isinstance(response, _Response)
-            # A quarter more for the bookkeeping of a body sent in pieces.
-            response.meter.left = most + most // 4
+            # More for the bookkeeping of a body sent in pieces, and for what is read ahead.
+            response.meter.left = most + _BOOKKEEPING_BYTES
         facts.body = response.read(most)
         ended_early = bool(response.length) and len(facts.body) < most
     except TimeoutError:

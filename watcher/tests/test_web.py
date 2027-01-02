@@ -15,7 +15,7 @@ import pytest
 from helix_watcher import web
 from helix_watcher.guard import Hosted, NotAllowed
 from helix_watcher.probe import Observation
-from helix_watcher.web import WebResult, check_address, full_address
+from helix_watcher.web import WebResult, check_address, full_address, kept_silent
 from tests.conftest import GOOD, TIMEOUT, Internet, Pauses, no_response
 from tests.test_guard import PUBLIC
 from tests.test_probe import serve
@@ -109,6 +109,33 @@ def test_a_site_that_was_broken_has_to_answer_twice(
         monkeypatch.setattr(web, "probe", lambda c, h, left=left: next(left))
         result = check_address("http://shop.example/", HOSTED, had_incident=True, sleep=Pauses())
         assert (result["verdict"], result["note"], result["tries"]) == (verdict, note, 2)
+
+
+def test_only_silence_counts_as_silence(online: Internet, monkeypatch: pytest.MonkeyPatch) -> None:
+    good = replace(GOOD, hosted=True)
+    silent = replace(no_response(TIMEOUT), hosted=True)
+    refused = replace(good, status=403, mismatches=("status 403, expected 200",))
+    bad = replace(good, status=503, mismatches=("status 503, expected 200",))
+    for answers, expected in (
+        ([silent, silent], True),
+        ([silent, good], False),
+        ([silent, bad], False),
+        ([silent, refused], False),
+        ([refused, refused], False),
+    ):
+        left = iter(answers)
+        monkeypatch.setattr(
+            web, "probe", lambda c, h, left=left: good if c.name == "control" else next(left)
+        )
+        assert kept_silent(check("http://shop.example/")[0]) is expected
+
+
+def test_silence_without_a_network_of_its_own_is_not_silence(
+    internet: Internet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    silent = replace(no_response(TIMEOUT), hosted=True)
+    monkeypatch.setattr(web, "probe", lambda c, h: silent)
+    assert not kept_silent(check("http://shop.example/")[0])
 
 
 def test_the_full_address_is_what_would_be_opened(online: Internet, port: int) -> None:

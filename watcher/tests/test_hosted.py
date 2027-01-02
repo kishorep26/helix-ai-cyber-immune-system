@@ -341,3 +341,15 @@ def test_the_certificate_is_checked_against_the_name(
             assert (seen.error.kind, seen.error.code) == (ErrorKind.CERTIFICATE, code)
         assert asked_for == ["shop.example"]
         assert internet.attempts == [(PUBLIC, 443)]
+
+
+def test_a_caller_can_ask_for_less_of_a_page_but_not_for_more(
+    internet: Internet, port: int
+) -> None:
+    internet.site("shop.example", PUBLIC, port)
+    whole = len(ask("http://shop.example/big").body)
+    assert (
+        len(ask("http://shop.example/big", Hosted(HOSTED.contact, max_body_bytes=500)).body) == 500
+    )
+    most = Hosted(HOSTED.contact, max_body_bytes=10**9)
+    assert len(ask("http://shop.example/big", most).body) == whole

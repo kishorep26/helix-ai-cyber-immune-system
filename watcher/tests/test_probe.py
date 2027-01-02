@@ -358,7 +358,8 @@ def test_checks_that_start_together_read_the_authorities_once(
     check = local_check("test", f"https://127.0.0.1:{port}/", 5)
     with ThreadPoolExecutor(10) as pool:
         seen = list(pool.map(probe, [check] * 10))
-    assert {s.error.kind for s in seen if s.error} == {ErrorKind.TLS}
+    # Not always the same error: this server speaks no TLS, and may hang up first.
+    assert all(s.error is not None for s in seen)
     assert len(made) == 1
 
 

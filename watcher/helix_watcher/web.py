@@ -16,7 +16,7 @@ from typing import Literal, TypedDict
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from helix_watcher.causes import Cause, CauseName
-from helix_watcher.check import CheckResult, Control, Status, run_check
+from helix_watcher.check import FAILURES_NEEDED, CheckResult, Control, Status, run_check
 from helix_watcher.config import DEFAULT_CONTROL_URLS, Check, Host, guess_host
 from helix_watcher.guard import (
     HAS_LOGIN,
@@ -220,6 +220,17 @@ def _from_check(result: CheckResult, hosted: Hosted, assumed_https: bool) -> Web
         tries=len(result.tries),
         failed_tries=result.failed_tries,
         checked_at=seen.started_at,
+    )
+
+
+def kept_silent(result: WebResult) -> bool:
+    """Whether the verdict is "could not check" because the site took the request and then never
+    answered. One check cannot tell a sleeping site from a broken one. A caller that checks again
+    and again can."""
+    return (
+        result["verdict"] == "could not check"
+        and result["failed_tries"] >= FAILURES_NEEDED
+        and result["stopped_at"] == _STEP_NAMES[Step.RESPONSE]
     )
 
 
