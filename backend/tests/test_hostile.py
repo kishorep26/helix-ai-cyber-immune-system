@@ -257,4 +257,5 @@ def test_about_names_the_limits_on_places_and_whether_an_opt_out_lasts(
     assert about["limits"]["visitor_at_once"] == 2
     assert about["limits"]["sleeping_at_once"] == 2
     assert about["opt_out"]["lasting"] is False
+    assert about["max_page_kilobytes"] == 256
     assert about["contact"] == CONTACT

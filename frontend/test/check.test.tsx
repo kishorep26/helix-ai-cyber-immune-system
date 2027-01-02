@@ -152,6 +152,37 @@ describe("results", () => {
     expect(screen.queryByText(/^Confidence/)).not.toBeInTheDocument();
   });
 
+  it("names the step that failed, as the engine saw it", async () => {
+    await check(
+      result("broken", {
+        status: null,
+        final_address: null,
+        timings_ms: { lookup: 9, connect: 20, tls: 30, wait: 50, read: 2, total: 111 },
+        stopped_at: "tls",
+      }),
+    );
+    await heading("Broken");
+    expect(screen.getByText(/stopped at security, after a redirect/)).toBeVisible();
+    expect(screen.queryByText("Not reached")).not.toBeInTheDocument();
+  });
+
+  it("does not claim to have seen a circle when a redirect leads nowhere", async () => {
+    await check(result("unknown", { status: 302, summary: "The site answered with status 302 instead of its page" }));
+    await heading("Broken");
+    expect(screen.queryByText(/kept sending Helix/)).not.toBeInTheDocument();
+    expect(screen.getByText(/^Not known\./)).toBeVisible();
+  });
+
+  it("shows invisible and reversing characters as what they are", async () => {
+    await check(
+      error("address_not_allowed", "This is not a complete web address.", 422),
+      "https://name.example/\u202Egnp.exe",
+    );
+    await heading("Not allowed");
+    expect(document.querySelector(".result")?.textContent).not.toContain("\u202E");
+    expect(screen.getAllByText("https://name.example/\uFFFDgnp.exe").length).toBeGreaterThan(0);
+  });
+
   it("says when a result is an earlier one, and from when", async () => {
     await check(result("working", {}, true));
     await heading("Working");
@@ -275,12 +306,27 @@ describe("the pages", () => {
     const { unmount } = render(<AboutTheChecks />);
     expect(await screen.findByText(/^11 checks in 10 minutes and 31 in 24 hours/)).toBeVisible();
     expect(screen.getByText("301 checks in 24 hours")).toBeVisible();
+    expect(screen.getByText(/^7 checks in 10 minutes, and 30 for all sites on one server/)).toBeVisible();
+    expect(screen.getByText(/^5 checks for everyone together, 2 of them for one visitor/)).toBeVisible();
+    expect(screen.getByText(/257 KB/)).toBeVisible();
+    expect(screen.queryByText(/can forget this/)).not.toBeInTheDocument();
     expect(screen.getByText("Virginia, USA")).toBeVisible();
     expect(screen.getByText(`User-Agent: ${about.user_agent}`)).toBeVisible();
     unmount();
     api("never", false);
     render(<AboutTheChecks />);
     expect((await screen.findAllByText(/cannot be reached right now/)).length).toBeGreaterThan(3);
+  });
+
+  it("says so when opt-outs do not last", async () => {
+    api("never");
+    const before = globalThis.fetch;
+    const body = { ...about, opt_out: { ...about.opt_out, lasting: false } };
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+      url === "/api/about" ? Promise.resolve(Response.json(body)) : before(url, init),
+    );
+    render(<AboutTheChecks />);
+    expect(await screen.findByText(/can forget this/)).toBeVisible();
   });
 
   it("asks Helix to read the file of a site", async () => {

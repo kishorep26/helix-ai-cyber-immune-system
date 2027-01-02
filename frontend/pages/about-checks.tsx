@@ -41,7 +41,8 @@ export default function AboutTheChecks() {
               "Request",
               <>
                 <code>GET</code> for one page. It never sends a form, a password or a cookie of
-                yours.
+                yours. Cookies that the site itself sets go back to it within the same check, and
+                are then thrown away.
               </>,
             ],
             ["Name", live((a) => <code>User-Agent: {a.userAgent}</code>)],
@@ -50,7 +51,7 @@ export default function AboutTheChecks() {
               "Repeats",
               live(
                 (a) =>
-                  `One more try after ${a.secondsBeforeSecondTry} seconds if the first fails. Up to ${a.maxRedirects} redirects are followed.`,
+                  `One more try after ${a.secondsBeforeSecondTry} seconds if the first fails. Up to ${a.maxRedirects} redirects are followed each time.`,
               ),
             ],
             [
@@ -60,7 +61,11 @@ export default function AboutTheChecks() {
                   `Helix gives up on a try after ${a.secondsPerTry} seconds, and on the whole check after ${a.secondsInTotal}. Addresses on onrender.com get ${a.secondsInTotalForSleepingSites}, because free services there wake up slowly.`,
               ),
             ],
-            ["Size", "It reads 1 MB at most."],
+            ["Size", live((a) => `It reads the first ${a.maxPageKilobytes} KB of a page at most.`)],
+            [
+              "Elsewhere",
+              "If no complete answer comes, Helix also opens a tiny page at Google or Cloudflare, to be sure that its own network works. They are not told which site was checked.",
+            ],
             [
               "Where",
               "Public addresses only, on the two standard ports, 80 and 443. It looks for nothing hidden: no private files, no scanning.",
@@ -87,7 +92,21 @@ export default function AboutTheChecks() {
               "One site",
               live(
                 (a) =>
-                  `${a.sitePerTenMinutes} checks in 10 minutes. Asking again within ${a.sameResultSeconds} seconds shows the same result, with its time.`,
+                  `${a.sitePerTenMinutes} checks in 10 minutes, and ${a.serverPerTenMinutes} for all sites on one server.`,
+              ),
+            ],
+            [
+              "One address",
+              live(
+                (a) =>
+                  `Asking for the same address again within ${a.sameResultSeconds} seconds shows the same result, with its time.`,
+              ),
+            ],
+            [
+              "At the same time",
+              live(
+                (a) =>
+                  `${a.atOnce} checks for everyone together, ${a.visitorAtOnce} of them for one visitor. Sites on onrender.com can use ${a.sleepingAtOnce}, because they may take long to wake.`,
               ),
             ],
             ["Everyone together", live((a) => `${a.everyonePerDay} checks in 24 hours`)],
@@ -106,6 +125,12 @@ export default function AboutTheChecks() {
           name below it. It asks over https and does not follow redirects, so use the name that
           serves the file itself.
         </p>
+        {about?.optOutLasts === false && (
+          <p>
+            For now Helix can forget this when it restarts. Keep the file, and have it read again if
+            Helix comes back.
+          </p>
+        )}
         <OptOut />
         <p>
           To let Helix visit again, change the line to <code>opt-in</code> and have the file read
@@ -120,21 +145,21 @@ export default function AboutTheChecks() {
               "A result",
               live(
                 (a) =>
-                  `It is shown to you. For ${a.sameResultSeconds} seconds it is also shown to anyone who asks about the same address. Then it is never shown again, and it is deleted the next time Helix is used.`,
+                  `It is shown to you. For ${a.sameResultSeconds} seconds it is also shown to anyone who asks about the same address. Then it is never shown again, and it is deleted when Helix next checks a site.`,
               ),
             ],
             [
               "Counting visits",
-              "To apply the limits, Helix keeps a scrambled form of your network address, and of the site's name and server address, for 48 hours. They are deleted the next time Helix is used after that.",
+              "To apply the limits, Helix keeps a scrambled form of your network address, and of the site's name and server address, for 48 hours. They are deleted when Helix next checks a site after that.",
             ],
             ["Sites that opted out", "Their names, so that Helix can stay away."],
             [
               "Service log",
-              "Each check leaves a line with the name of the site, the outcome and the time it took. It does not say who asked. Vercel, which hosts this service, may keep records of its own.",
+              "Each check, and each reading of an opt-out file, leaves a line with the name of the site, the outcome and the time it took. It does not say who asked. Vercel, which hosts this service, may keep records of its own.",
             ],
             [
               "Never",
-              "The content of the page, cookies, your name or your email. There is no advertising and no visitor tracking.",
+              "The content of the page, except for the few words that a result quotes as evidence, cookies, your name or your email. There is no advertising and no visitor tracking.",
             ],
           ]}
         />

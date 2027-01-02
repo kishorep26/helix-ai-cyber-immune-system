@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException
 from helix import limits, opt_out
 from helix.api.visitor import visitor_network
 from helix.checks import Checker
-from helix.engine import Hosted, user_agent
+from helix.engine import MAX_BODY_BYTES_HOSTED, Hosted, user_agent
 from helix.logs import log, log_fault
 from helix.problems import Code, Problem, paused, unavailable
 from helix.settings import Settings
@@ -179,6 +179,7 @@ def create_app(settings: Settings, store: Store | None = None) -> FastAPI:
             "in_total_for_sleeping_sites": hosted.wake_seconds_in_total,
         },
         "max_redirects": hosted.max_redirects,
+        "max_page_kilobytes": MAX_BODY_BYTES_HOSTED // 1024,
         "opt_out": {
             "path": opt_out.PATH,
             "stay_away_line": opt_out.OUT,

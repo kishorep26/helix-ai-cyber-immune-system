@@ -36,24 +36,11 @@ export interface Bar {
   ticks: { ms: number; at: number }[];
 }
 
-/**
- * The step at which the request ended too early, or -1. The API does not name it, but steps after
- * it took no time at all. Redirects add up the steps of several requests. Then it is unknown.
- */
-export function failedStep(
-  timings: Timings,
-  answered: boolean,
-  cutOffWhileReading: boolean,
-): number {
-  if (answered) return cutOffWhileReading ? READ : -1;
-  if (timings.read > 0) return -1;
-  return STEP_KEYS.reduce((last, key, index) => (timings[key] > 0 ? index : last), -1);
-}
-
+/** `failed` is the step that could not be finished, or -1. */
 export function timeBar(timings: Timings, failed: number): Bar | null {
   const took = STEP_KEYS.map((key) => timings[key]);
   const end = took.reduce((sum, ms) => sum + ms, 0);
-  if (end <= 0) return null;
+  if (end <= 0 || !Number.isFinite(end)) return null;
 
   let from = 0;
   const parts = took.map((ms, index): Part => {
@@ -65,10 +52,11 @@ export function timeBar(timings: Timings, failed: number): Bar | null {
       size: (ms / end) * 100,
       ms: Math.round(to) - Math.round(from),
     };
-    if (failed >= 0 && index > failed) part.state = "not reached";
+    // After a redirect the later steps have the times of the requests before.
+    if (failed >= 0 && index > failed && ms === 0) part.state = "not reached";
     else if (index === failed) part.state = "failed";
     // http:// has no certificate to check. The steps after it show that it was passed.
-    if (index === TLS && ms === 0 && took.slice(WAIT).some((later) => later > 0)) {
+    if (index === TLS && index !== failed && ms === 0 && took.slice(WAIT).some((later) => later > 0)) {
       part.state = "not used";
     }
     from = to;
@@ -93,6 +81,9 @@ export function describe(bar: Bar): string {
   const failed = bar.parts.find((part) => part.state === "failed");
   if (failed) {
     const name = STEPS[failed.index].name.toLowerCase();
+    if (bar.parts.some((part) => part.index > failed.index && part.state === "done")) {
+      return `The check stopped at ${name}, after a redirect. Each step is the sum over all requests.`;
+    }
     return failed.index === READ
       ? `The check stopped at ${name}, the last step.`
       : `The check stopped at ${name}. The steps after it never started.`;

@@ -1,5 +1,5 @@
-import type { CheckResult, Problem } from "@/lib/api";
-import { failedStep, timeBar, type Bar } from "@/lib/timing";
+import { STEP_KEYS, type CheckResult, type Problem } from "@/lib/api";
+import { timeBar, type Bar } from "@/lib/timing";
 
 /** Turns what the API says into what the page shows. Plain data, no markup. */
 
@@ -47,11 +47,9 @@ const BASIS: Record<string, string> = {
 export function explain(result: CheckResult, typed: string): View {
   if (result.verdict === "not allowed") return notAllowed(sentence(result.summary), typed);
 
-  const { cause, status } = result;
-  const answered = status !== null;
-  const cutOff = cause?.name === "timeout" || cause?.name === "connection_failed";
-  const bar =
-    result.timings && timeBar(result.timings, failedStep(result.timings, answered, cutOff));
+  const { cause } = result;
+  const failed = result.stoppedAt ? STEP_KEYS.indexOf(result.stoppedAt) : -1;
+  const bar = result.timings && timeBar(result.timings, failed);
   const view = {
     address: result.address ?? typed,
     bar,
@@ -61,7 +59,7 @@ export function explain(result: CheckResult, typed: string): View {
   if (result.verdict === "working") return { ...view, ...working(result) };
   if (result.verdict === "broken") {
     // A circle of redirects has no rule of its own, but what goes wrong is plain to see.
-    const circle = status !== null && status >= 300 && status < 400;
+    const circle = result.summary.includes("redirects in a circle");
     const unnamed = cause?.name === "unknown" && !circle;
     const basis = cause && (BASIS[cause.basis] ?? sentence(cause.basis));
     return {
@@ -90,7 +88,8 @@ export function explain(result: CheckResult, typed: string): View {
 }
 
 /** Helix has a rule against this address. The API then says nothing about where it leads. */
-export function notAllowed(why: string, typed: string): View {
+export function notAllowed(why: string, pasted: string): View {
+  const typed = visible(pasted);
   return {
     kind: "none",
     verdict: "Not allowed",
@@ -157,9 +156,7 @@ function timeNote(result: CheckResult, bar: Bar | null): string {
   if (!bar) return "No times were recorded for this check, so there is nothing to draw.";
   const notes = [];
   const stopped = bar.parts.some((part) => part.state === "failed");
-  if (result.status === null && !stopped) {
-    notes.push("The site redirected, and the check then stopped on the way to the next address.");
-  } else if (result.verdict === "broken" && !stopped && (result.status ?? 0) >= 400) {
+  if (result.verdict === "broken" && !stopped && (result.status ?? 0) >= 400) {
     notes.push("Every step finished. The fault is not speed: what came back was an error.");
   }
   if (result.finalAddress && result.finalAddress !== result.address) {
@@ -245,6 +242,11 @@ function meaningOf(status: number): string {
   return `Status ${status} means ${known[status] ?? group}.`;
 }
 
+/** What was pasted, with a mark for characters that hide or that turn the text around them. */
+export function visible(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "\uFFFD");
+}
+
 /** A capital at the start and a full stop at the end. The engine sends neither in some places. */
 function sentence(text: string): string {
   const start = text.charAt(0).toUpperCase() + text.slice(1);
@@ -289,7 +291,7 @@ export function refusal(problem: Problem, now = new Date()): Refusal {
       return {
         title: "Helix is busy",
         what: problem.message || "Helix is checking other sites right now.",
-        next: "Try again in a few seconds. What you typed is still there.",
+        next: "Try again shortly. What you typed is still there.",
       };
     case "opted_out":
       return {

@@ -11,7 +11,7 @@ import {
 import { Refused, Result } from "@/components/Result";
 import { useAbout } from "@/components/useAbout";
 import { checkAddress, type About, type CheckAnswer } from "@/lib/api";
-import { explain, inUtc, notAllowed, place, refusal } from "@/lib/explain";
+import { explain, inUtc, notAllowed, place, refusal, visible } from "@/lib/explain";
 
 type State =
   | { at: "start" }
@@ -100,8 +100,8 @@ export function CheckSite({ children }: { children: ReactNode }) {
             </p>
           ) : (
             <p>
-              Helix sends one ordinary request, and one more if that fails. It keeps the result
-              for about a minute, and a scrambled count of visits for two days.
+              Helix asks for the page once, and once more if that fails. It shows the same result
+              again for a minute, and keeps a scrambled count of visits for two days.
               {region && ` It asks from ${region}.`}
             </p>
           )}
@@ -135,7 +135,7 @@ function Checking({ typed, about }: { typed: string; about: About | null }) {
   return (
     <>
       <h2 className="verdict">Checking</h2>
-      <p className="about-what">{typed}</p>
+      <p className="about-what">{visible(typed)}</p>
       <div
         className={limit ? "wait go" : "wait"}
         style={{ "--limit": `${limit ?? 0}s` } as CSSProperties}

@@ -4,7 +4,7 @@
     "evidence": ["status 200", "TLSv1.3, certificate from Google Trust Services, valid until 2027-03-31"],
     "address": "https://brickdb-nu.vercel.app/", "final_address": "https://brickdb-nu.vercel.app/", "status": 200,
     "timings_ms": { "lookup": 100.1, "connect": 40.5, "tls": 54.7, "wait": 68.7, "read": 1.1, "total": 265.1 },
-    "tries": 1, "failed_tries": 0, "checked_at": "2027-01-01T01:08:37+00:00"
+    "stopped_at": null, "tries": 1, "failed_tries": 0, "checked_at": "2027-01-01T01:08:37+00:00"
   },
   "slow": {
     "verdict": "working", "summary": "The site answered with status 200", "cause": null, "next_step": null,
@@ -12,7 +12,7 @@
     "evidence": ["status 200", "TLSv1.3, certificate from Google Trust Services, valid until 2027-02-17"],
     "address": "https://academia-nexus-8u6b.onrender.com/", "final_address": "https://academia-nexus-8u6b.onrender.com/", "status": 200,
     "timings_ms": { "lookup": 5.0, "connect": 36.6, "tls": 43.3, "wait": 11558.5, "read": 5.5, "total": 11649.0 },
-    "tries": 2, "failed_tries": 1, "checked_at": "2027-01-01T01:08:57+00:00"
+    "stopped_at": null, "tries": 2, "failed_tries": 1, "checked_at": "2027-01-01T01:08:57+00:00"
   },
   "broken": {
     "verdict": "broken", "summary": "The site is deployed on Vercel, but this page is not part of it",
@@ -22,7 +22,7 @@
     "evidence": ["response header x-vercel-error: NOT_FOUND", "status 404", "TLSv1.3, certificate from Google Trust Services, valid until 2027-03-31"],
     "address": "https://helix-probe.vercel.app/no-such-page", "final_address": "https://helix-probe.vercel.app/no-such-page", "status": 404,
     "timings_ms": { "lookup": 2.9, "connect": 42.9, "tls": 48.5, "wait": 52.8, "read": 2.0, "total": 149.0 },
-    "tries": 2, "failed_tries": 2, "checked_at": "2027-01-01T01:08:47+00:00"
+    "stopped_at": null, "tries": 2, "failed_tries": 2, "checked_at": "2027-01-01T01:08:47+00:00"
   },
   "unknown": {
     "verdict": "broken", "summary": "The app answered with an error (500) that does not say why",
@@ -32,7 +32,7 @@
     "evidence": ["status 500, expected 200 to 299", "TLSv1.3, certificate from Google Trust Services, valid until 2027-03-31"],
     "address": "https://helix-probe.vercel.app/api/health", "final_address": "https://helix-probe.vercel.app/api/health", "status": 500,
     "timings_ms": null,
-    "tries": 2, "failed_tries": 2, "checked_at": "2027-01-01T00:13:00+00:00"
+    "stopped_at": null, "tries": 2, "failed_tries": 2, "checked_at": "2027-01-01T00:13:00+00:00"
   },
   "unsure": {
     "verdict": "could not check", "summary": "Helix's own network was not working, so this says nothing about the site", "cause": null,
@@ -40,6 +40,6 @@
     "evidence": [],
     "address": "https://brickdb-nu.vercel.app/", "final_address": null, "status": null,
     "timings_ms": { "lookup": 8.9, "connect": 0.1, "tls": 0, "wait": 0, "read": 0, "total": 9.0 },
-    "tries": 2, "failed_tries": 0, "checked_at": "2027-01-01T01:10:45+00:00"
+    "stopped_at": "connect", "tries": 2, "failed_tries": 0, "checked_at": "2027-01-01T01:10:45+00:00"
   }
 }

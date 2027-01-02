@@ -34,6 +34,8 @@ export interface CheckResult {
   finalAddress: string | null;
   status: number | null;
   timings: Timings | null;
+  /** The step that could not be finished, or null when every step was. */
+  stoppedAt: StepKey | null;
   tries: number;
   failedTries: number;
   checkedAt: string;
@@ -68,6 +70,10 @@ export interface About {
   visitorPerTenMinutes: number;
   visitorPerDay: number;
   sitePerTenMinutes: number;
+  serverPerTenMinutes: number;
+  atOnce: number;
+  visitorAtOnce: number;
+  sleepingAtOnce: number;
   everyonePerDay: number;
   sameResultSeconds: number;
   secondsPerTry: number;
@@ -75,6 +81,9 @@ export interface About {
   secondsBeforeSecondTry: number;
   secondsInTotalForSleepingSites: number;
   maxRedirects: number;
+  maxPageKilobytes: number;
+  /** False while Helix has no lasting memory, and forgets opt-outs when it restarts. */
+  optOutLasts: boolean;
 }
 
 export interface OptOut {
@@ -140,6 +149,7 @@ export function readResult(value: unknown): CheckResult {
       const from = object(timings);
       return Object.fromEntries(STEP_KEYS.map((key) => [key, count(from[key])])) as Timings;
     }),
+    stoppedAt: STEP_KEYS.find((key) => key === raw.stopped_at) ?? null,
     tries: count(raw.tries),
     failedTries: count(raw.failed_tries),
     checkedAt: text(raw.checked_at),
@@ -156,6 +166,10 @@ export function readAbout(value: unknown): About {
     visitorPerTenMinutes: count(limits.visitor_per_10_minutes),
     visitorPerDay: count(limits.visitor_per_day),
     sitePerTenMinutes: count(limits.site_per_10_minutes),
+    serverPerTenMinutes: count(limits.server_per_10_minutes),
+    atOnce: count(limits.at_once),
+    visitorAtOnce: count(limits.visitor_at_once),
+    sleepingAtOnce: count(limits.sleeping_at_once),
     everyonePerDay: count(limits.everyone_per_day),
     sameResultSeconds: count(limits.same_result_for_seconds),
     secondsPerTry: count(seconds.per_try),
@@ -163,6 +177,8 @@ export function readAbout(value: unknown): About {
     secondsBeforeSecondTry: count(seconds.before_second_try),
     secondsInTotalForSleepingSites: count(seconds.in_total_for_sleeping_sites),
     maxRedirects: count(raw.max_redirects),
+    maxPageKilobytes: count(raw.max_page_kilobytes),
+    optOutLasts: object(raw.opt_out).lasting === true,
   };
 }
 

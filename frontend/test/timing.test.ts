@@ -1,5 +1,5 @@
 import { STEP_KEYS, type Timings } from "@/lib/api";
-import { describe as say, failedStep, timeBar, type Bar } from "@/lib/timing";
+import { describe as say, timeBar, type Bar } from "@/lib/timing";
 
 import { recorded, type Name } from "./results";
 
@@ -52,20 +52,33 @@ describe("the time bar", () => {
 });
 
 describe("the step that failed", () => {
-  it("is the last one that took time, when nothing was answered", () => {
-    expect(failedStep(times(9, 0, 0, 0, 0), false, false)).toBe(0);
-    expect(failedStep(times(9, 10_000, 0, 0, 0), false, false)).toBe(1);
-    expect(failedStep(times(9, 20, 0, 9_000, 0), false, false)).toBe(3);
+  const states = (timings: Timings, failed: number) =>
+    bar(timings, failed).parts.map((part) => part.state);
+  it("is the last one that was reached", () => {
+    expect(states(times(9, 20, 0, 0, 0), 1)).toEqual([
+      "done", "failed", "not reached", "not reached", "not reached",
+    ]);
   });
-  it("is reading, when the answer was cut off", () => {
-    expect(failedStep(times(9, 20, 30, 50, 9_000), true, true)).toBe(4);
+  it("can have taken no time at all", () => {
+    expect(states(times(9, 0, 0, 0, 0), 1)[1]).toBe("failed");
   });
-  it("is none, when a whole answer came back", () => {
-    expect(failedStep(times(9, 20, 30, 50, 0), true, false)).toBe(-1);
+  it("does not hide the later steps of the requests before a redirect", () => {
+    expect(states(times(9, 20, 30, 50, 2), 1)).toEqual(["done", "failed", "done", "done", "done"]);
   });
-  it("is unknown after a redirect, whose times are added up", () => {
-    expect(failedStep(times(9, 20, 30, 50, 2), false, false)).toBe(-1);
+  it("shows http without a certificate step, also when waiting failed", () => {
+    expect(states(times(9, 20, 0, 9_000, 0), 3)).toEqual([
+      "done", "done", "not used", "failed", "not reached",
+    ]);
   });
+  it.each([[[0, 0, 0, 0, 0]], [[1e308, 1e308, 1e308, 0, 0]], [[1e-9, 0, 0, 0, 0]]])(
+    "never draws outside the bar for %s",
+    (ms) => {
+      for (const part of timeBar(times(...ms), 0)?.parts ?? []) {
+        expect(part.from + part.size).toBeLessThanOrEqual(100.001);
+        expect(Number.isFinite(part.from) && Number.isFinite(part.size)).toBe(true);
+      }
+    },
+  );
 });
 
 describe("the sentence under the bar", () => {
@@ -82,6 +95,11 @@ describe("the sentence under the bar", () => {
   it("says where a check stopped", () => {
     expect(say(bar(times(9, 1, 0, 0, 0), 1))).toBe(
       "The check stopped at connection. The steps after it never started.",
+    );
+  });
+  it("says when that was after a redirect", () => {
+    expect(say(bar(times(9, 20, 30, 50, 2), 1))).toBe(
+      "The check stopped at connection, after a redirect. Each step is the sum over all requests.",
     );
   });
 });
