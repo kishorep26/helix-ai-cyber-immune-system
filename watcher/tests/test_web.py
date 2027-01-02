@@ -13,6 +13,7 @@ from datetime import datetime
 import pytest
 
 from helix_watcher import web
+from helix_watcher.config import Check
 from helix_watcher.guard import Hosted, NotAllowed
 from helix_watcher.probe import Observation
 from helix_watcher.web import WebResult, check_address, full_address, kept_silent
@@ -128,6 +129,60 @@ def test_only_silence_counts_as_silence(online: Internet, monkeypatch: pytest.Mo
             web, "probe", lambda c, h, left=left: good if c.name == "control" else next(left)
         )
         assert kept_silent(check("http://shop.example/")[0]) is expected
+
+
+def test_a_patient_check_waits_long_once(online: Internet, monkeypatch: pytest.MonkeyPatch) -> None:
+    good = replace(GOOD, hosted=True)
+    slow = replace(good, seconds=45.2)
+    silent = replace(no_response(TIMEOUT), hosted=True, seconds=90.0)
+    bad = replace(good, status=503, mismatches=("status 503, expected 200",))
+    for answers, had_incident, verdict, waits, quiet in (
+        ([slow], False, "working", [90], False),
+        ([slow, good], True, "working", [90, 10], False),
+        ([slow, bad], True, "broken", [90, 10], False),
+        ([good], False, "working", [90], False),
+        ([silent], False, "could not check", [90], True),
+        ([silent], True, "could not check", [90], True),
+        ([bad, bad], False, "broken", [90, 10], False),
+        ([bad, good], False, "working", [90, 10], False),
+    ):
+        left = iter(answers)
+        asked: list[float] = []
+
+        def answer(
+            check: Check,
+            hosted: Hosted,
+            left: Iterator[Observation] = left,
+            asked: list[float] = asked,
+        ) -> Observation:
+            if check.name == "control":
+                return good
+            assert check.timeout <= hosted.try_seconds(check.url)  # or the probe would cut it
+            asked.append(round(check.timeout))
+            return next(left)
+
+        monkeypatch.setattr(web, "probe", answer)
+        result = check_address(
+            "http://shop.example/", HOSTED, had_incident=had_incident, patient=True, sleep=Pauses()
+        )
+        assert (result["verdict"], asked, kept_silent(result)) == (verdict, waits, quiet)
+        said = result["note"] or ""
+        assert ("slow to start: it answered after 45 seconds" in said) is (
+            answers[0] is slow and verdict == "working"
+        )
+        if quiet:
+            assert "Helix waited 90 seconds" in said
+            assert "twice" not in result["summary"]
+
+
+def test_a_patient_check_without_a_network_of_its_own(
+    internet: Internet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    silent = replace(no_response(TIMEOUT), hosted=True)
+    monkeypatch.setattr(web, "probe", lambda c, h: silent)
+    result = check_address("http://shop.example/", HOSTED, patient=True, sleep=Pauses())
+    assert "Helix's own network" in result["summary"]
+    assert not kept_silent(result)
 
 
 def test_silence_without_a_network_of_its_own_is_not_silence(

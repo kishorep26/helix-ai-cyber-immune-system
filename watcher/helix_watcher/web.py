@@ -15,8 +15,8 @@ from datetime import UTC, datetime
 from typing import Literal, TypedDict
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from helix_watcher.causes import Cause, CauseName
-from helix_watcher.check import FAILURES_NEEDED, CheckResult, Control, Status, run_check
+from helix_watcher.causes import Cause, CauseName, find_cause
+from helix_watcher.check import CheckResult, Control, Status, run_check
 from helix_watcher.config import DEFAULT_CONTROL_URLS, Check, Host, guess_host
 from helix_watcher.guard import (
     HAS_LOGIN,
@@ -102,6 +102,7 @@ def check_address(
     hosted: Hosted,
     *,
     had_incident: bool = False,
+    patient: bool = False,
     sleep: Callable[[float], None] = time.sleep,
 ) -> WebResult:
     """Check an address that anyone may have typed. Never raises because of what was typed.
@@ -109,6 +110,10 @@ def check_address(
     Takes up to `hosted.seconds_in_total`, or `wake_seconds_in_total` for a free Render service.
     For a site that was broken before (`had_incident`) one good answer is not enough: it has to
     answer twice in a row to be called working.
+
+    `patient` is for a site that kept silent in an earlier check and may only have been asleep. Its
+    first try may take as long as that of a free Render service. Silence through all of it is not
+    tried again.
     """
     try:
         url, assumed_https = _read_address(address)
@@ -116,29 +121,46 @@ def check_address(
     except NotAllowed as exc:
         return _result("not allowed", str(exc))
 
-    end = time.monotonic() + hosted.total_seconds(url)
+    waiting = hosted
+    if patient:
+        waiting = replace(
+            hosted,
+            seconds_per_try=hosted.wake_seconds_per_try,
+            seconds_in_total=hosted.wake_seconds_in_total,
+        )
+    end = time.monotonic() + waiting.total_seconds(url)
+    first = True
     # Two control addresses are asked after a try without an answer. They need their time too.
     spare = len(DEFAULT_CONTROL_URLS) * hosted.seconds_per_control
 
     def ask(check: Check) -> Observation:
+        nonlocal first
+        rules, first = (waiting if first else hosted), False
         left = end - time.monotonic() - spare
-        return probe(replace(check, timeout=max(0.1, min(check.timeout, left))), hosted)
+        timeout = max(0.1, min(rules.try_seconds(url), left))
+        seen = probe(replace(check, timeout=timeout), rules)
+        if rules is not hosted and _is_silence(seen):
+            raise _StillSilent(seen)
+        return seen
 
     def ask_control(check: Check) -> Observation:
         left = min(hosted.seconds_per_control, end - time.monotonic())
         return probe(replace(check, timeout=max(0.1, left)), hosted)
 
     check = Check("site", url, hosted.try_seconds(url), expect_status=SUCCESS)
+    control = Control(DEFAULT_CONTROL_URLS, ask_control)
     try:
         result = run_check(
             check,
             guess_host(url),
-            Control(DEFAULT_CONTROL_URLS, ask_control),
+            control,
             ask=ask,
             sleep=sleep,
             had_incident=had_incident,
             pauses=(hosted.retry_pause,),
         )
+    except _StillSilent as silence:
+        result = _after_a_long_wait(check, silence.seen, control)
     except Exception as exc:  # a fault in Helix must not look like one of the site
         return _result(
             "could not check",
@@ -146,7 +168,34 @@ def check_address(
             note=f"internal error: {type(exc).__name__}",
             address=redact_url(url),
         )
-    return _from_check(result, hosted, assumed_https)
+    found = _from_check(result, hosted, assumed_https)
+    started = result.tries[0]
+    if patient and found["verdict"] == "working" and started.seconds > hosted.seconds_per_try:
+        found["note"] = (
+            f"the site was slow to start: it answered after {round(started.seconds)} seconds"
+        )
+    return found
+
+
+class _StillSilent(Exception):
+    def __init__(self, seen: Observation) -> None:
+        super().__init__()
+        self.seen = seen
+
+
+def _after_a_long_wait(check: Check, seen: Observation, control: Control) -> CheckResult:
+    if not control.network_works():
+        note = "Helix's own network was not working, so this says nothing about the site"
+        return CheckResult(check, Status.NOT_CHECKED, (seen,), note=note, watcher_failed=True)
+    return CheckResult(
+        check,
+        Status.FAILING,
+        (seen,),
+        1,
+        cause=find_cause(seen, guess_host(check.url)),
+        failure=seen,
+        note=f"Helix waited {round(seen.seconds)} seconds",
+    )
 
 
 def _read_address(typed: str) -> tuple[str, bool]:
@@ -200,7 +249,8 @@ def _from_check(result: CheckResult, hosted: Hosted, assumed_https: bool) -> Web
     if verdict == "broken" and _may_be_asleep(result):
         # A name of one's own can lead to a sleeping service too, and nothing outside shows it.
         verdict, cause, next_step = "could not check", None, _MAY_SLEEP
-        summary = "the site took the request twice but did not answer in time"
+        twice = " twice" if len(result.tries) > 1 else ""
+        summary = f"the site took the request{twice} but did not answer in time"
     timings = {
         name: round(seen.timings.get(step, 0) * 1000, 1) for step, name in _STEP_NAMES.items()
     }
@@ -229,7 +279,8 @@ def kept_silent(result: WebResult) -> bool:
     and again can."""
     return (
         result["verdict"] == "could not check"
-        and result["failed_tries"] >= FAILURES_NEEDED
+        # Silence in every try, and not because of Helix's own network.
+        and 0 < result["failed_tries"] == result["tries"]
         and result["stopped_at"] == _STEP_NAMES[Step.RESPONSE]
     )
 
@@ -237,9 +288,14 @@ def kept_silent(result: WebResult) -> bool:
 def _may_be_asleep(result: CheckResult) -> bool:
     """Whether a site only kept silent, and had less time than a sleeping one needs."""
     return guess_host(result.check.url) is not Host.RENDER and all(
-        seen.error is not None
-        and (seen.error.kind, seen.error.step) == (ErrorKind.TIMEOUT, Step.RESPONSE)
-        for seen in result.tries
+        _is_silence(seen) for seen in result.tries
+    )
+
+
+def _is_silence(seen: Observation) -> bool:
+    return seen.error is not None and (seen.error.kind, seen.error.step) == (
+        ErrorKind.TIMEOUT,
+        Step.RESPONSE,
     )
 
 
