@@ -38,6 +38,14 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
         ],
       },
+      ...["/watch", "/manage", "/status/:path*"].map((source) => ({
+        // Their addresses are for the people who have them.
+        source,
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex" },
+        ],
+      })),
       {
         // The icon changes its colours with the browser's theme, in a style of its own.
         source: "/icon.svg",

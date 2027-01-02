@@ -1,7 +1,7 @@
 import type { Ref } from "react";
 
 import { TimeBar } from "@/components/TimeBar";
-import type { Refusal, View } from "@/lib/explain";
+import type { Fact, Refusal, View } from "@/lib/explain";
 import { SETUP_GUIDE } from "@/lib/site";
 
 /**
@@ -11,11 +11,14 @@ import { SETUP_GUIDE } from "@/lib/site";
 export function Result({
   view,
   reusedFrom,
+  watchable = null,
   heading,
 }: {
   view: View;
   /** When an earlier answer is shown again: when that check was made. */
   reusedFrom: string | null;
+  /** The address as typed, when Helix can keep watching it. */
+  watchable?: string | null;
   heading: Ref<HTMLHeadingElement>;
 }) {
   return (
@@ -46,24 +49,7 @@ export function Result({
       </section>
       <section className="part">
         <h2>{view.kind === "none" ? "The rule" : "What Helix saw"}</h2>
-        <dl className="facts">
-          {view.facts.map((fact) => (
-            <div key={fact.label}>
-              <dt>{fact.label}</dt>
-              <dd>
-                {fact.values.map((value, index) => (
-                  <span
-                    key={index}
-                    className={`${fact.exact ? "mono" : "val"}${fact.fault ? " hit" : ""}`}
-                  >
-                    {value}
-                  </span>
-                ))}
-                {fact.meaning && <span className="mean">{fact.meaning}</span>}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <Evidence facts={view.facts} />
       </section>
       <section className="part stack">
         {view.kind === "none" ? (
@@ -72,6 +58,28 @@ export function Result({
             <p className="measure">
               Helix can look at private addresses too, if you{" "}
               <a href="/about-checks#run">run it yourself</a>.
+            </p>
+          </>
+        ) : watchable ? (
+          <>
+            <h2>Watch this site</h2>
+            <p className="measure">
+              Helix can look again about every half hour and{" "}
+              {view.kind === "fail"
+                ? "tell you when it works again"
+                : view.kind === "ok"
+                  ? "tell you when it breaks, and why"
+                  : "tell you if it finds a fault"}
+              . No account and no email.
+            </p>
+            <p>
+              <a className="btn second" href={`/watch#site=${encodeURIComponent(watchable)}`}>
+                Watch this site
+              </a>
+            </p>
+            <p className="measure">
+              It can also run in a GitHub repository of yours.{" "}
+              <a href={SETUP_GUIDE}>How to set it up</a>.
             </p>
           </>
         ) : (
@@ -91,6 +99,29 @@ export function Result({
         )}
       </section>
     </>
+  );
+}
+
+export function Evidence({ facts }: { facts: Fact[] }) {
+  return (
+    <dl className="facts">
+      {facts.map((fact) => (
+        <div key={fact.label}>
+          <dt>{fact.label}</dt>
+          <dd>
+            {fact.values.map((value, index) => (
+              <span
+                key={index}
+                className={`${fact.exact ? "mono" : "val"}${fact.fault ? " hit" : ""}`}
+              >
+                {value}
+              </span>
+            ))}
+            {fact.meaning && <span className="mean">{fact.meaning}</span>}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

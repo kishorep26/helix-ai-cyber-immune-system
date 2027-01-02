@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { OptOut } from "@/components/OptOut";
 import { Page } from "@/components/Page";
+import { Facts, Section } from "@/components/Parts";
 import { useAbout } from "@/components/useAbout";
 import type { About } from "@/lib/api";
 import { place } from "@/lib/explain";
@@ -11,6 +12,11 @@ import { REPOSITORY, SETUP_GUIDE, SITE_URL } from "@/lib/site";
 const ASKING = new Proxy({} as About, {
   get: (_, name) => (name === "userAgent" ? `… (+${SITE_URL}/about-checks)` : "…"),
 });
+
+const WATCH_KEPT: [string, string] = [
+  "A watch",
+  "The address of the site, the results for 90 days, the incidents for a year, and the alert channels in encrypted form. Of the private link Helix keeps only a fingerprint, so a lost link cannot be recovered. Everything goes when the watch is deleted, or 30 days after it ends.",
+];
 
 export default function AboutTheChecks() {
   const about = useAbout();
@@ -114,6 +120,48 @@ export default function AboutTheChecks() {
         />
       </Section>
 
+      {about?.watching && (
+        <Section id="watching" title="Watching a site">
+          <p>
+            A visitor can ask Helix to keep looking at a site and to send a message when it breaks.
+            These are the same single requests, only more of them.
+          </p>
+          <Facts
+            rows={[
+              [
+                "How often",
+                "About every half hour. Two checks are 15 to 45 minutes apart. If a check fails, Helix tries once more a few seconds later.",
+              ],
+              [
+                "How many",
+                `${about.watching.most} sites at a time for everyone together, and ${about.watching.perSite} watches of one site. A visitor can start ${about.watching.visitorPerDay} in 24 hours.`,
+              ],
+              [
+                "How long",
+                "A watch ends after 90 days, unless the person who started it renews it. That person can also pause it. Then Helix does not visit the site.",
+              ],
+              [
+                "robots.txt",
+                <>
+                  When a watch starts, and once a day after that, Helix also reads this file of the
+                  site. A rule that names <code>helix-watcher</code> and does not allow the page
+                  ends the watch. Rules for all visitors do not count. A single check does not read
+                  the file.
+                </>,
+              ],
+              [
+                "Alerts",
+                `Through ntfy, Discord or Slack, up to ${about.watching.channelsPerWatch} channels for a watch. A channel gets alerts only after somebody has typed the code that Helix sent there.`,
+              ],
+              [
+                "Public page",
+                "Each watch has one, for those who know its address. It shows the name of the site, how it is doing and its incidents, but not the rest of the address. Search engines are asked to leave it out.",
+              ],
+            ]}
+          />
+        </Section>
+      )}
+
       <Section id="opt-out" title="Stop Helix visiting your site">
         <p>
           You do not need to contact anyone. Put a plain text file on your site at this address,
@@ -125,6 +173,9 @@ export default function AboutTheChecks() {
           name below it. It asks over https and does not follow redirects, so use the name that
           serves the file itself.
         </p>
+        {about?.watching && (
+          <p>It also ends every watch of these names, at the next round of checks.</p>
+        )}
         {about?.optOutLasts === false && (
           <p>
             For now Helix can forget this when it restarts. Keep the file, and have it read again if
@@ -142,12 +193,13 @@ export default function AboutTheChecks() {
         <Facts
           rows={[
             [
-              "A result",
+              "A single check",
               live(
                 (a) =>
                   `It is shown to you. For ${a.sameResultSeconds} seconds it is also shown to anyone who asks about the same address. Then it is never shown again, and it is deleted when Helix next checks a site.`,
               ),
             ],
+            ...(about?.watching ? [WATCH_KEPT] : []),
             [
               "Counting visits",
               "To apply the limits, Helix keeps a scrambled form of your network address, and of the site's name and server address, for 48 hours. They are deleted when Helix next checks a site after that.",
@@ -188,27 +240,5 @@ helix check --dry-run`}
         </p>
       </Section>
     </Page>
-  );
-}
-
-function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
-  return (
-    <section className="sect" id={id}>
-      <h2>{title}</h2>
-      <div className="stack">{children}</div>
-    </section>
-  );
-}
-
-function Facts({ rows }: { rows: [string, ReactNode][] }) {
-  return (
-    <dl className="facts">
-      {rows.map(([label, value]) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd>{value}</dd>
-        </div>
-      ))}
-    </dl>
   );
 }

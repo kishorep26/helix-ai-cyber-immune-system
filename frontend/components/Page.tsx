@@ -1,5 +1,5 @@
 import Head from "next/head";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 
 import { Mark } from "@/components/Mark";
 import { PORTFOLIO, REPOSITORY, SITE_URL } from "@/lib/site";
@@ -10,10 +10,17 @@ interface Props {
   /** The path of the page. Left out for error pages, which have no address of their own. */
   path?: string;
   home?: boolean;
+  /** The part of the address after `#` is the key to a watch. Nothing on the page may change it. */
+  keepFragment?: boolean;
   children: ReactNode;
 }
 
-export function Page({ title, description, path, home, children }: Props) {
+function skip(event: MouseEvent) {
+  event.preventDefault();
+  document.getElementById("main")?.focus();
+}
+
+export function Page({ title, description, path, home, keepFragment, children }: Props) {
   const image = `${SITE_URL}/share.png`;
   return (
     <>
@@ -39,7 +46,7 @@ export function Page({ title, description, path, home, children }: Props) {
         <meta name="twitter:description" content={description} />
         <meta name="twitter:image" content={image} />
       </Head>
-      <a className="skip" href="#main">
+      <a className="skip" href="#main" onClick={keepFragment ? skip : undefined}>
         Skip to the content
       </a>
       <header className="top">
@@ -56,7 +63,11 @@ export function Page({ title, description, path, home, children }: Props) {
           </nav>
         </div>
       </header>
-      <main id="main" className={home ? "wrap home" : "wrap inner"}>
+      <main
+        id="main"
+        className={home ? "wrap home" : "wrap inner"}
+        tabIndex={keepFragment ? -1 : undefined}
+      >
         {children}
       </main>
       <footer className="foot">
