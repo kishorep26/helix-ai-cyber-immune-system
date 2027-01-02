@@ -256,6 +256,15 @@ describe("the private page", () => {
     expect(screen.getByRole("button", { name: "Pause the checks" })).toBeVisible();
   });
 
+  it("shows the note of a site that works but was slow to start", async () => {
+    const note = "the site was slow to start: it answered after 45 seconds";
+    const timings_ms = { lookup: 9, connect: 20, tls: 0, wait: 45_000, read: 1, total: 45_030 };
+    await open(reading({ ...api.working, last_result: { ...api.working.last_result, note, timings_ms } }));
+    await title("shop.example");
+    expect(screen.getByText("The site was slow to start: it answered after 45 seconds.")).toBeVisible();
+    expect(screen.getByText("It works, but it took 45.0 seconds to answer.")).toBeVisible();
+  });
+
   it("shows a broken one with its evidence and its channels", async () => {
     await open(reading(api.broken));
     await title("shop.example");

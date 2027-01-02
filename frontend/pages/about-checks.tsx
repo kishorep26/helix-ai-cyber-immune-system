@@ -130,7 +130,7 @@ export default function AboutTheChecks() {
             rows={[
               [
                 "How often",
-                "About every half hour. Two checks are 15 to 45 minutes apart. If a check fails, Helix tries once more a few seconds later.",
+                "About every half hour. Two checks are 15 to 45 minutes apart. If a check fails, Helix tries once more a few seconds later. If a site took the request and stayed silent, Helix waits up to 90 seconds for it in the next check, because it may have been asleep.",
               ],
               [
                 "How many",
