@@ -341,10 +341,11 @@ Helix runs on Vercel as one project with two services, described in [`vercel.jso
 
 ## Not built yet
 
-- Watching a site from the website. It checks once. Only the Action checks on a timer.
-- Alerts by ntfy, Discord, Slack or browser push. The Action opens GitHub issues, and GitHub sends
-  its own notifications about those.
-- Status pages.
+- Watching a site from the website, with alerts by ntfy, Discord or Slack and a public status page.
+  The server side is written and [switched off](docs/deploy.md#watching), and the pages are missing.
+  Until then the website checks once, and only the Action checks on a timer. It opens GitHub issues,
+  and GitHub sends its own notifications about those.
+- Alerts by browser push.
 - A warning before a certificate expires. Helix names an expired one, and the result shows the date
   of a valid one.
 

@@ -9,8 +9,8 @@ so the engine cannot be found as source there: `backend/pyproject.toml` lists it
 installs it. With pip, install both in one command (`pip install ../watcher -e ".[dev]"`), so pip
 never looks for that name on the public index.
 
-A check can take 25 seconds, and 120 for a sleeping site on Render. The time limit of the function
-must be at least 180 seconds.
+A check can take 25 seconds, and 120 for a sleeping site on Render. A round of watching stops after
+240 seconds. So `vercel.json` gives the function 300 seconds, the most that the free plan allows.
 
 ## Settings of the API
 
@@ -30,6 +30,19 @@ start, and its error names the variable without repeating the value.
 | `HELIX_ENV` | `production` | `local` asks for the local rules, with a default for everything. Ignored on Vercel. |
 | `HELIX_SQLITE_PATH` | | File for `sqlite`. Locally a file in the temporary folder. |
 
+For watching, which is off unless it is switched on:
+
+| Variable | Production | Meaning |
+|---|---|---|
+| `HELIX_WATCHING` | `false` | `true` switches watching on. It needs `HELIX_STORE=turso`, or `sqlite` on your own computer, and refuses `memory`. |
+| `CRON_SECRET` | required for watching, secret | At least 32 random characters. Vercel sends it with every run of the schedule, and `/api/tick` refuses everybody else. |
+| `HELIX_CHANNEL_KEY` | required for watching, secret | Encrypts where alerts go. Make one with the command below. To change it, put the new key in front of the old one, separated by a comma. A channel whose key is gone is turned off. |
+| `HELIX_MAX_WATCHES` | `25` | How many watches can be live at once, from 0 to 500. `0` takes no new ones and keeps the others. |
+
+```bash
+python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"
+```
+
 Behind another platform than Vercel, first check `backend/helix/api/visitor.py`: it believes the
 `X-Forwarded-For` header, which is only right when the platform replaces what visitors send.
 
@@ -41,6 +54,37 @@ Behind another platform than Vercel, first check `backend/helix/api/visitor.py`:
   function call, and nothing in the code can prevent that.
 - *Enable access to System Environment Variables* is ticked. Without it Helix does not know all of
   its own names.
+
+## Watching
+
+`vercel.json` has a schedule that calls `POST /api/tick` every 30 minutes. While watching is off, a
+run checks nothing and asks no database: it ends with `{"status": "off"}`, or with 401 if there is
+no `CRON_SECRET` yet, which Vercel then lists as a failed run. Each run still starts the function.
+
+- Runs come up to 15 minutes late, so checks are 15 to 45 minutes apart. Vercel drops a run that it
+  cannot deliver within 45 minutes and repeats none. The next one takes what is due.
+- To start a round by hand, send the secret and an execution id that was not used before:
+  `curl -X POST …/api/tick -H "Authorization: Bearer …" -H "ce-id: by-hand-1"`. Another timer can do
+  the same.
+- `/api/health` answers 503 with `watching_late` when no round has finished for 75 minutes and there
+  is a live watch.
+- `HELIX_PAUSED=true` stops checks and alerts. Visitors can still look at their watches and delete
+  them. `HELIX_WATCHING=false` closes those pages too, and then **nothing deletes old rows**. To end
+  watching for good, empty the tables in the database.
+- A new `HELIX_SALT` makes codes that are on their way useless. Watches and channels stay.
+
+### Before watching faces the public
+
+- Everything under [Before it faces the public](#before-it-faces-the-public), with the firewall rule
+  on all of `/api/`. Looking up a wrong link costs a question to the database.
+- `CRON_SECRET` is set **before** the deployment that has the schedule. Otherwise the runs come
+  without it.
+- One run has ended with `{"status": "done"}`, and `/api/health` is fine an hour later.
+- A page of your own, broken on purpose, has sent an alert to a phone through each kind of channel,
+  and another one when it worked again.
+- The Usage page on Vercel shows how much processor time is left for all projects together. Look
+  again after a week before you raise `HELIX_MAX_WATCHES`.
+- The pages say that Helix looks about every half hour and from one place, and what it keeps.
 
 ## Working on the API
 
