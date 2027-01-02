@@ -374,7 +374,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "helix-watcher"
-version = "2.0.0"
+version = "2.1.0"
 source = { directory = "../watcher" }
 dependencies = [
     { name = "pyyaml" },

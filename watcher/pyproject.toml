@@ -1,6 +1,6 @@
 [project]
 name = "helix-watcher"
-version = "2.0.0"
+version = "2.1.0"
 description = "Says whether a live site is broken, and why. The engine of the Helix website, its GitHub Action and its command"
 requires-python = ">=3.12"
 license = { text = "MIT" }

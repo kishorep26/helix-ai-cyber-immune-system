@@ -1,5 +1,5 @@
 {
-  "user_agent": "helix-watcher/2.0.0 (+https://helix-tau-taupe.vercel.app/about-checks)",
+  "user_agent": "helix-watcher/2.1.0 (+https://helix-tau-taupe.vercel.app/about-checks)",
   "contact": "https://helix-tau-taupe.vercel.app/about-checks",
   "region": "iad1",
   "limits": {

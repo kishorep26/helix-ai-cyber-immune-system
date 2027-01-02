@@ -143,10 +143,10 @@ sites:
   GitHub's runners cannot see your network.
 - If that network has no internet, list addresses in it under `control_urls`, at the top level of
   `helix.yml`. Helix asks them to find out whether its own network works.
-- Release 2.0.0 does not know this setting and does not refuse private addresses. If
-  `helix validate` says that `'allow_private' is not a setting here`, you have that release. The tag
-  `v2` stands for the newest release 2, so the action gets this setting only once `v2` has moved
-  past 2.0.0. An installation from a copy of this repository has it.
+- This setting came with release 2.1.0. Release 2.0.0 does not know it and does not refuse private
+  addresses. If `helix validate` says that `'allow_private' is not a setting here`, you have 2.0.0.
+  The tag `v2` stands for the newest release 2, so `uses: kishorep26/helix@v2` gets the setting once
+  `v2` points at 2.1.0 or later.
 
 The website has no such setting. It never opens a private address.
 
