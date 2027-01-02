@@ -106,6 +106,10 @@ export function incidentTitle({ openedAt, closedAt }: Incident, state: WatchStat
 export const incidentState = ({ closedAt }: Incident, state: WatchState) =>
   closedAt ? { word: "Working again", kind: "ok" as Kind } : STATE[state];
 
+/** What was wrong, in the words of the last event that names it. */
+export const incidentCause = ({ events }: Incident): string =>
+  events.findLast((event) => event.kind !== "recovered")?.summary ?? "";
+
 export function incidentTimes({ openedAt, closedAt }: Incident): string {
   const end = closedAt && (onDay(closedAt) === onDay(openedAt) ? clock(closedAt) : at(closedAt));
   return end
@@ -151,7 +155,9 @@ export function aboutDays(marks: { look: DayLook }[]): string {
   const seen = marks.length - blank;
   if (!seen) return "Helix has no checks from these days, so there is nothing to show.";
   return [
-    `Helix looked on ${some(seen, "day")} and saw the site broken on ${bad || "none"} of them.`,
+    seen === 1
+      ? `Helix looked on 1 day and ${bad ? "saw the site broken at least once" : "did not see the site broken"}.`
+      : `Helix looked on ${seen} days and saw the site broken on ${bad || "none"} of them.`,
     unsure && `On ${some(unsure, "day")} it could never tell.`,
     blank &&
       `The ${blank === 1 ? "other day is" : `other ${blank} days are`} blank because nobody was looking. They do not count as working days.`,

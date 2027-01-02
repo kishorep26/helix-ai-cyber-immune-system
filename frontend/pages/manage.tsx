@@ -6,6 +6,7 @@ import { Page } from "@/components/Page";
 import { Facts, Halt, Section, State, Trouble } from "@/components/Parts";
 import { Evidence } from "@/components/Result";
 import { PrivateLink } from "@/components/SaveLink";
+import { TimeBar } from "@/components/TimeBar";
 import { useAbout } from "@/components/useAbout";
 import { problem as because, type Answer, type Problem } from "@/lib/api";
 import { explain, type Refusal } from "@/lib/explain";
@@ -24,6 +25,7 @@ import {
   watchRefusal,
 } from "@/lib/watch-words";
 import {
+  LOOKS,
   deleteWatch,
   openWatch,
   pauseWatch,
@@ -375,12 +377,23 @@ function Opened({
           <p>
             <State kind={last.kind} word={last.verdict} />
           </p>
+          {!LOOKS.some((look) => look === watch.state) && watch.checkedAt && (
+            <p className="measure">
+              That was on {at(watch.checkedAt)}. How the site is doing now is not known.
+            </p>
+          )}
           <p className="measure">
             <strong>{last.why}</strong> {last.sure}
           </p>
           <p className="measure">What to do next: {last.next}</p>
           <Evidence facts={last.facts} />
         </Section>
+      )}
+
+      {last && (
+        <section className="part">
+          <TimeBar bar={last.bar} kind={last.kind} note={last.timeNote} />
+        </section>
       )}
 
       <Section title="Incidents">

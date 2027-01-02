@@ -210,7 +210,7 @@ function tries({ verdict, tries: all, failedTries: failed, note }: CheckResult):
   } as Partial<Record<string, string>>;
   const meaning = [
     note ? sentence(note) : verdict === "working" ? "One good answer is enough." : "",
-    all > 1 ? "The times above are from the last try." : "",
+    all > 1 ? "The times shown are from the last try." : "",
   ];
   return {
     label: "Tries",

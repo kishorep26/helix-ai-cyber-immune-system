@@ -24,7 +24,7 @@ import {
 } from "@/lib/api";
 import { visible } from "@/lib/explain";
 
-const LOOKS = ["working", "broken", "could_not_check"] as const;
+export const LOOKS = ["working", "broken", "could_not_check"] as const;
 /** What one look at a site can find. */
 export type Look = (typeof LOOKS)[number];
 

@@ -12,6 +12,7 @@ import {
   aboutState,
   at,
   countsOf,
+  incidentCause,
   incidentPath,
   incidentState,
   incidentTitle,
@@ -86,7 +87,7 @@ function Seen({ id, status }: { id: string; status: Status }) {
                       <a href={incidentPath(id, incident)}>
                         {at(incident.openedAt)}: {incidentTitle(incident, status.state)}
                       </a>
-                      <span className="mean">{incident.events.at(-1)?.summary}</span>
+                      <span className="mean">{incidentCause(incident)}</span>
                     </span>
                   </li>
                 ))}
@@ -189,5 +190,5 @@ function Checks({ results }: { results: Check[] }) {
 function total({ timings }: Check): string {
   if (!timings) return "No times";
   const ms = STEP_KEYS.reduce((sum, key) => sum + timings[key], 0);
-  return ms < 1 ? "under 1 ms" : `${number(ms)} ms`;
+  return ms < 0.5 ? "under 1 ms" : `${number(ms)} ms`;
 }

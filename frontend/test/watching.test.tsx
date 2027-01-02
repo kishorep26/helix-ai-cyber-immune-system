@@ -313,6 +313,7 @@ describe("the private page", () => {
     expect(await screen.findByText(/^The checks were paused on 2 January 2027, 19:30 UTC/)).toBeVisible();
     expect(screen.getByText(/still ends on the same day.*does not send the reminder/)).toBeVisible();
     expect(screen.getByText("None while the checks are paused")).toBeVisible();
+    expect(region("The last check").getByText(/How the site is doing now is not known/)).toBeVisible();
     await press("Go on with the checks");
     expect(await screen.findByText("No data")).toBeVisible();
   });
