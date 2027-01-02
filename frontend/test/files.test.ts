@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 import { SITE_URL } from "@/lib/site";
+import config from "@/next.config";
 
 const read = (path: string) => readFileSync(path, "utf8");
 
@@ -33,4 +34,23 @@ it("uses colours and type sizes only through their names", () => {
 it("breaks long words from a checked site instead of widening the page", () => {
   // `break-word` is not enough: it does not count when a grid measures its columns.
   expect(read("styles/globals.css")).toContain(".result{overflow-wrap:anywhere}");
+});
+
+it("does the same for the pages about watches", () => {
+  expect(read("styles/globals.css")).toContain(".any{overflow-wrap:anywhere}");
+});
+
+it("keeps search engines and other sites away from the addresses of watches", async () => {
+  const rules = (await config.headers?.()) ?? [];
+  for (const source of ["/watch", "/manage", "/status/:path*"]) {
+    const index = rules.findIndex((rule) => rule.source === source);
+    // The last rule wins, and the one for all pages has another Referrer-Policy.
+    expect(index).toBeGreaterThan(rules.findIndex((rule) => rule.source === "/((?!api/).*)"));
+    expect(rules[index].headers).toEqual([
+      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "X-Robots-Tag", value: "noindex" },
+    ]);
+  }
+  // A page that is closed to robots in robots.txt cannot tell them to leave it out.
+  expect(read("public/robots.txt")).not.toMatch(/manage|status|watch/);
 });

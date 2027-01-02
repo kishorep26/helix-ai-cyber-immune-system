@@ -513,8 +513,8 @@ function Ask({
   if (!asking) {
     return (
       <button type="button" className={look} ref={first} onClick={() => setAsking(true)}>
-        {say}
-        {about && <span className="sr"> {about}</span>}
+        {say}{" "}
+        {about && <span className="sr">{about}</span>}
       </button>
     );
   }

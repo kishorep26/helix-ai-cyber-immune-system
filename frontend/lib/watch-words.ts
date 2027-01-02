@@ -151,7 +151,7 @@ export function aboutDays(marks: { look: DayLook }[]): string {
   const seen = marks.length - blank;
   if (!seen) return "Helix has no checks from these days, so there is nothing to show.";
   return [
-    `Helix looked on ${some(seen, "day")} and saw the site broken on ${bad || "none"}${bad ? "" : " of them"}.`,
+    `Helix looked on ${some(seen, "day")} and saw the site broken on ${bad || "none"} of them.`,
     unsure && `On ${some(unsure, "day")} it could never tell.`,
     blank &&
       `The ${blank === 1 ? "other day is" : `other ${blank} days are`} blank because nobody was looking. They do not count as working days.`,
