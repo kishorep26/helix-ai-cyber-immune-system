@@ -119,7 +119,9 @@ def send(kind: str, secret: str, text: str, user_agent: str, connect: Connect = 
         connection.close()
     if 200 <= status < 300:
         return Outcome.SENT
-    return Outcome.GONE if status in (404, 410) else Outcome.FAILED
+    # A topic of ntfy needs no making, so it cannot be gone.
+    gone = status in (404, 410) and kind != NTFY
+    return Outcome.GONE if gone else Outcome.FAILED
 
 
 def _hurry(connection: http.client.HTTPConnection, end: float) -> None:

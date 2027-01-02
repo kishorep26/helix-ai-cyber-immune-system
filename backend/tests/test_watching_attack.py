@@ -3,6 +3,9 @@ was tried and held."""
 
 from __future__ import annotations
 
+import threading
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -112,6 +115,30 @@ def test_an_abandoned_watch_makes_room(
     assert rows(lasting())["watch"] == 3
 
 
+def test_visitors_at_once_take_only_one_place_each(
+    lasting: Opener, services: Services, internet: Internet, days: Clock
+) -> None:
+    """Six visitors on two servers at the same moment, and two abandoned watches."""
+    sites = [WatchSite(lasting(), services, max_watches=3) for _ in range(2)]
+    heard, _ = sites[0].start(address(internet, 0), someone(0))
+    sites[0].connect(heard)
+    idle = [sites[0].start(address(internet, n), someone(n))[0] for n in (1, 2)]
+    days.now += 8 * DAY
+    asked = [address(internet, 10 + n) for n in range(6)]
+    for number, site in enumerate(asked):  # so that the limit of checks at once plays no part
+        sites[0].ask("POST", "/api/check", {"address": site}, visitor=someone(50 + number))
+    start = threading.Barrier(6)
+
+    def go(number: int) -> int:
+        start.wait()
+        return int(sites[number % 2].watch(asked[number], someone(10 + number)).status_code)
+
+    with ThreadPoolExecutor(6) as pool:
+        assert Counter(pool.map(go, range(6))) == {201: 2, 409: 4}
+    assert sites[0].read(heard)["state"] != "ended"
+    assert [sites[0].read(token)["ended_because"] for token in idle] == ["place", "place"]
+
+
 def test_nobody_loses_a_place_for_a_watch_that_does_not_start(
     lasting: Opener, services: Services, internet: Internet, days: Clock
 ) -> None:
@@ -212,3 +239,22 @@ def test_nothing_after_a_webhook(watcher: WatchSite, internet: Internet, end: st
     token, _ = watcher.start(internet.site("shop.example/"))
     error(watcher.add_channel(token, "discord", DISCORD + end), 422, "webhook_not_valid")
     assert watcher.services.hosts == []
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_ntfy_never_says_that_a_topic_is_gone(
+    watcher: WatchSite, internet: Internet, services: Services, days: Clock, status: int
+) -> None:
+    """A topic needs no making, so this is a fault at ntfy. It must not end the alerts for good."""
+    token, _ = watcher.start(internet.site("shop.example/"))
+    watcher.connect(token)
+    services.status = status
+    found = error(watcher.add_channel(token), 502, "channel_refused")
+    assert found["message"] == "ntfy did not take the message. Try again in a few minutes."
+    internet.site("shop.example/", 500)
+    days.now += HALF_HOUR
+    assert watcher.tick().json()["sent"] == 0
+    assert watcher.read(token)["channels"][0]["state"] == "active"
+    services.status = 200
+    days.now += HALF_HOUR
+    assert watcher.tick().json()["sent"] == 1
